@@ -1,0 +1,72 @@
+flowchart TB
+  subgraph USERS["Users"]
+    H["Human users<br/>web, desktop, mobile"]
+    S["AI-simulated users<br/>test accounts"]
+  end
+
+  subgraph MM["Mattermost server - self-hosted, Docker"]
+    MMS["Channels, DMs, threads<br/>notifications, webhooks"]
+  end
+
+  subgraph BOT["Bot service - Node.js / TypeScript"]
+    MA["Mattermost adapter<br/>REST + WebSocket"]
+    CMD["Text commands<br/>!new  !model  !memory  !cost"]
+
+    subgraph CORE["Core - independent of Mattermost"]
+      CS["Conversation store<br/>neutral format"]
+      MEM["Memory manager<br/>last N, summary, pinned facts, retrieval"]
+      CB["Context builder<br/>token budget per model"]
+      RT["Model router"]
+      AD["Provider adapters<br/>OpenAI-compatible, Ollama, optional Claude"]
+      UC["Usage and cost tracker<br/>price table, budget limits"]
+      NT["Notification module"]
+    end
+  end
+
+  DB[("SQLite<br/>conversations, memory, usage, config")]
+
+  subgraph LLM["Model providers"]
+    P1["3 cheap OpenAI-compatible models"]
+    P2["Local model via Ollama"]
+    P3["Claude - optional"]
+  end
+
+  subgraph EVAL["Evaluation harness - separate from runtime"]
+    SC["Scenario generator<br/>planted facts ledger"]
+    SU["Simulated users"]
+    RUN["Runner<br/>switches model mid-conversation"]
+    JD["Scorer / judge"]
+    RP["Reports<br/>recall, tokens, cost, latency"]
+  end
+
+  H --> MMS
+  S --> MMS
+  MMS <--> MA
+  MA --> CMD
+  MA --> CS
+  CS <--> MEM
+  MEM --> CB
+  CB --> RT
+  RT --> AD
+  AD --> P1
+  AD --> P2
+  AD --> P3
+  AD --> UC
+  UC --> NT
+  NT --> MA
+
+  CMD -->|"switch model"| RT
+  CMD -->|"pin or edit facts"| MEM
+  CMD -->|"show usage"| UC
+
+  CS -.-> DB
+  MEM -.-> DB
+  UC -.-> DB
+
+  SC --> SU
+  SU -.->|"generate messages"| LLM
+  SU --> RUN
+  RUN -->|"drives conversations"| CORE
+  SC -->|"ground truth"| JD
+  RUN --> JD
+  JD --> RP
