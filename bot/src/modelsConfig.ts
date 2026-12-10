@@ -1,0 +1,139 @@
+// Reads and checks bot/models.json (models, prices, limits, system prompt; no secrets).
+// Kept apart from config.ts so tests can import it without a .env file.
+import { readFileSync } from 'node:fs';
+import type { ModelConfig, ModelsConfig, ProviderConfig } from './core/models/registry.js';
+import type { ConversationLimits } from './core/usage/limits.js';
+
+// ---------- models.json loading with clear error messages ----------
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readString(obj: Json, key: string, where: string): string {
+  const value = obj[key];
+  if (typeof value !== 'string' || value.trim() === '') throw new Error(`${where}: "${key}" must be a non-empty text`);
+  return value;
+}
+
+function readNumber(obj: Json, key: string, where: string, min = 0): number {
+  const value = obj[key];
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min) {
+    throw new Error(`${where}: "${key}" must be a number >= ${min}`);
+  }
+  return value;
+}
+
+// Optional limit: missing or null = no limit; otherwise a number >= 1
+function readOptionalLimit(obj: Json, key: string, where: string): number | null {
+  if (obj[key] === undefined || obj[key] === null) return null;
+  return readNumber(obj, key, where, 1);
+}
+
+function parseLimits(raw: unknown): ConversationLimits {
+  const where = 'models.json limits';
+  if (raw === undefined) return { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 };
+  if (!isObject(raw)) throw new Error(`${where} must be an object`);
+  const warnAtFraction = raw['warnAtFraction'] === undefined ? 0.8 : readNumber(raw, 'warnAtFraction', where);
+  // 0 would warn after every reply; above 1 would never warn before blocking
+  if (warnAtFraction <= 0 || warnAtFraction > 1) {
+    throw new Error(`${where}: "warnAtFraction" must be above 0 and at most 1`);
+  }
+  const usdPerDay = raw['usdPerDayPerConversation'];
+  if (usdPerDay !== undefined && usdPerDay !== null && (typeof usdPerDay !== 'number' || !(usdPerDay > 0))) {
+    throw new Error(`${where}: "usdPerDayPerConversation" must be a positive number or null`);
+  }
+  return {
+    tokensPerDay: readOptionalLimit(raw, 'tokensPerDayPerConversation', where),
+    usdPerDay: typeof usdPerDay === 'number' ? usdPerDay : null,
+    warnAtFraction,
+  };
+}
+
+function parseProvider(name: string, raw: unknown): ProviderConfig {
+  const where = `models.json providers.${name}`;
+  if (!isObject(raw)) throw new Error(`${where} must be an object`);
+  const apiKeyEnv = raw['apiKeyEnv'];
+  if (apiKeyEnv !== null && (typeof apiKeyEnv !== 'string' || apiKeyEnv === '')) {
+    throw new Error(`${where}: "apiKeyEnv" must be an environment variable name or null`);
+  }
+  const provider: ProviderConfig = { baseUrl: readString(raw, 'baseUrl', where), apiKeyEnv };
+  if (raw['timeoutMs'] !== undefined) provider.timeoutMs = readNumber(raw, 'timeoutMs', where, 1);
+  return provider;
+}
+
+function parseModel(raw: unknown, index: number): ModelConfig {
+  const where = `models.json models[${index}]`;
+  if (!isObject(raw)) throw new Error(`${where} must be an object`);
+  const model: ModelConfig = {
+    id: readString(raw, 'id', where),
+    provider: readString(raw, 'provider', where),
+    model: readString(raw, 'model', where),
+    contextTokens: readNumber(raw, 'contextTokens', where, 1),
+    maxOutputTokens: readNumber(raw, 'maxOutputTokens', where, 1),
+    inputPricePerMTok: readNumber(raw, 'inputPricePerMTok', where),
+    outputPricePerMTok: readNumber(raw, 'outputPricePerMTok', where),
+    // Optional in the file; a model is used unless "enabled": false
+    enabled: raw['enabled'] !== false,
+    requestsPerDay: readOptionalLimit(raw, 'requestsPerDay', where),
+    tokensPerDay: readOptionalLimit(raw, 'tokensPerDay', where),
+  };
+  if (typeof raw['notes'] === 'string') model.notes = raw['notes'];
+  if (model.maxOutputTokens >= model.contextTokens) {
+    throw new Error(`${where}: "maxOutputTokens" must be smaller than "contextTokens"`);
+  }
+  return model;
+}
+
+// Exported separately so tests can check validation without reading a file
+export function parseModelsConfig(raw: unknown): ModelsConfig {
+  if (!isObject(raw)) throw new Error('models.json must contain a JSON object');
+  const where = 'models.json';
+
+  const rawProviders = raw['providers'];
+  if (!isObject(rawProviders)) throw new Error(`${where}: "providers" must be an object`);
+  const providers: Record<string, ProviderConfig> = {};
+  for (const [name, value] of Object.entries(rawProviders)) providers[name] = parseProvider(name, value);
+
+  const rawModels = raw['models'];
+  if (!Array.isArray(rawModels)) throw new Error(`${where}: "models" must be a list`);
+  const models = rawModels.map(parseModel);
+  const ids = new Set<string>();
+  for (const m of models) {
+    if (ids.has(m.id)) throw new Error(`${where}: model id "${m.id}" is used twice`);
+    ids.add(m.id);
+  }
+
+  const defaultModel = readString(raw, 'defaultModel', where);
+  if (!ids.has(defaultModel)) throw new Error(`${where}: "defaultModel" "${defaultModel}" is not in the models list`);
+  const defaultTemperature = readNumber(raw, 'defaultTemperature', where);
+  if (defaultTemperature > 2) throw new Error(`${where}: "defaultTemperature" must be between 0 and 2`);
+
+  // Optional; "keep" (archive on !new) unless the file says "delete"
+  const rawDeleteMode = raw['defaultDeleteMode'] ?? 'keep';
+  if (rawDeleteMode !== 'keep' && rawDeleteMode !== 'delete') {
+    throw new Error(`${where}: "defaultDeleteMode" must be "keep" or "delete"`);
+  }
+
+  return {
+    defaultModel,
+    defaultTemperature,
+    defaultDeleteMode: rawDeleteMode,
+    systemPrompt: readString(raw, 'systemPrompt', where),
+    limits: parseLimits(raw['limits']),
+    providers,
+    models,
+  };
+}
+
+export function loadModelsConfig(path: string): ModelsConfig {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    throw new Error(`Cannot read the models file at ${path} (set MODELS_CONFIG in bot/.env or create bot/models.json)`);
+  }
+  return parseModelsConfig(JSON.parse(text));
+}

@@ -1,0 +1,197 @@
+# Developer guide
+
+> For people who read or change the code. How to install and run: `docs/setup-guide.md`. Design and reasons: `docs/architecture.md`, `docs/decisions.md`. Security: `docs/security.md`. Terms: `docs/glossary.md`.
+> Keep the file map (section 2) up to date whenever a file is added, moved or removed.
+
+## 1. The code in one picture
+
+```
+Mattermost ──WebSocket──► adapters/mattermost/client.ts
+                               │  (index.ts: DMs only, no own/system/empty posts,
+                               │   conversationId = "mattermost:<channel>")
+                               ▼
+                         core/orchestrator/orchestrator.ts   ← one entry point: handleMessage(conversationId, text)
+                               │  queue.ts: one message at a time per conversation
+                               ├─ commands.ts + commandHandlers.ts   "!commands", "!model", "!usage", ...
+                               ├─ conversation/*        messages, per-chat settings, events (model switches)
+                               ├─ models/registry.ts    which models are usable (models.json + .env keys)
+                               ├─ usage/limits.ts       daily quotas and limits (checked before and after a call)
+                               ├─ context/*             choose history that fits the token budget (last-n)
+                               ├─ providers/*           call the model over HTTP
+                               └─ usage/runs.ts         record tokens, cost, latency of every call
+                               ▼
+                         storage/sqlite.ts → data/app.db ──read-only──► analysis/* (research reports)
+```
+
+Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. Everything in `src/core/` works with plain ids and text, so the evaluation harness (M5) can call the orchestrator directly.
+
+## 2. File map
+
+### Repository root
+
+| File | What it does |
+|---|---|
+| `README.md` | Project overview, research question, status, rules for AI assistants |
+| `CHANGELOG.md` | Every change, newest first |
+| `.github/workflows/ci.yml` | CI: typecheck, tests with coverage, docs check; security job (gitleaks, secret check, npm audit) |
+| `.github/dependabot.yml` | Weekly dependency update pull requests (each runs CI) |
+| `docs/` | All documentation (see the map in `README.md`) |
+
+### `bot/` project files
+
+| File | What it does |
+|---|---|
+| `package.json` | Dependencies and scripts (section 4) |
+| `tsconfig.json` | TypeScript settings (strict mode, `exactOptionalPropertyTypes`) |
+| `models.json` | Models, providers, context budgets, prices, daily quotas, conversation limits, default temperature, default delete mode, **system prompt**. No secrets. |
+| `.env.example` | Template for `.env` (Mattermost token, provider keys). The real `.env` is never committed. |
+| `data/app.db` | SQLite database, created on first start (ignored by git) |
+| `reports/` | Output of the analysis commands (ignored by git; copy the reports you want to keep) |
+
+### `src/` - wiring and configuration
+
+| File | What it does |
+|---|---|
+| `index.ts` | Entry point. Creates the database, stores, model registry and orchestrator; listens to Mattermost and posts replies. No business logic. |
+| `config.ts` | Reads `.env`: Mattermost URL and token, database path, models file path. Fails early with a clear message if something required is missing. |
+| `modelsConfig.ts` | Reads and validates `models.json` (also checks that `defaultModel` exists, temperature is 0-2, limits are sensible). |
+
+### `src/adapters/mattermost/`
+
+| File | What it does |
+|---|---|
+| `client.ts` | Mattermost REST calls (`getMe`, `createPost`) and the WebSocket listener with automatic reconnect and a 30-second heartbeat. The only Mattermost-specific code. |
+
+### `src/core/orchestrator/` - the pipeline
+
+| File | What it does |
+|---|---|
+| `orchestrator.ts` | Handles one message: command or normal message. Normal message: store → active model and temperature → daily limits → build context → call model → store reply → record run → warnings. Turns errors into friendly replies. |
+| `commandHandlers.ts` | Executes the `!` commands: `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`. Records model switches and temperature changes as events. |
+| `commands.ts` | Parses `!command argument`, aliases (`!help`, `!models`, `!cost`) and the command list text. |
+| `deps.ts` | `OrchestratorDeps` (everything passed in from outside), the memory strategy name, and the rules for the active model, temperature and delete mode. |
+| `queue.ts` | `KeyedQueue`: runs tasks one at a time per conversation, in parallel across conversations. |
+
+### `src/core/conversation/` - stored data per conversation
+
+| File | What it does |
+|---|---|
+| `types.ts` | Neutral message format (`Message`, `NewMessage`, `Role`). |
+| `store.ts` | `ConversationStore` interface: add, get the active history, clear (delete active), archive (keep but hide), count archived. |
+| `sqliteStore.ts` | SQLite implementation of `ConversationStore`; archived messages have `archived_at` set. Accepts a path or a shared database. |
+| `settings.ts` | `SettingsStore`: per-conversation model, temperature and delete mode (null = default); `DeleteMode` type. |
+| `events.ts` | `EventStore`: model switches, temperature changes and resets, with the message count at that moment (research data). |
+
+### `src/core/models/`
+
+| File | What it does |
+|---|---|
+| `registry.ts` | Types of `models.json`; `ModelRegistry` creates a provider for every enabled model whose API key is set, picks the default, and explains why other models are unavailable. |
+
+### `src/core/providers/` - talking to AI models
+
+| File | What it does |
+|---|---|
+| `types.ts` | `ModelProvider` interface, `ChatMessage`, `GenerateOptions` (temperature, maxTokens, seed), `Usage`, `ProviderError` with HTTP status and a reason (`http`, `timeout`, `network`, `invalid_response`, `empty_response`, `reply_limit`). |
+| `openaiCompatible.ts` | Adapter for any OpenAI-compatible API (Groq, OpenRouter, Gemini's compatibility endpoint, Ollama). Plain `fetch`; the timeout covers the whole response; the API key is redacted from all error texts. |
+
+### `src/core/context/` - what goes into the prompt
+
+| File | What it does |
+|---|---|
+| `builder.ts` | Strategy S1 (last-n): system prompt + newest messages that fit into the budget; throws `ContextTooLargeError` if nothing fits. |
+| `tokenCounter.ts` | Rough token estimate (placeholder; calibrate with `npm run analyze`, table "Token estimate calibration"). |
+
+### `src/core/usage/` - measuring and limiting
+
+| File | What it does |
+|---|---|
+| `runs.ts` | `RunStore`: one row per model call (model, strategy, temperature, estimated and real tokens, cost, latency, status, prompt size and script share, dropped messages); totals per conversation, per model, per day; `computeCost`, `nonAsciiShare`. |
+| `limits.ts` | `checkLimits`: decides from today's totals whether a call may run and which limits are close (pure function); `startOfUtcDay`. |
+| `report.ts` | Texts for `!tokens`, `!requests`, `!money`, `!usage`. |
+
+### `src/core/storage/`
+
+| File | What it does |
+|---|---|
+| `sqlite.ts` | Opens the database (WAL, busy timeout) and applies numbered schema migrations (`PRAGMA user_version`). Add new tables or columns as a new step; never edit old steps. |
+
+### `src/analysis/` - research reports (not used by the running bot)
+
+| File | What it does |
+|---|---|
+| `analyzeRuns.ts` | Command `npm run analyze`: reads the bot database read-only and writes a report. |
+| `runsAnalysis.ts` | Tables from live data: runs by model, token-estimate calibration (by script, for the Armenian study), model switches, daily usage. |
+| `analyzeEval.ts` | Command `npm run analyze:eval`: reads evaluation results (JSON Lines) and writes a report. |
+| `evalAnalysis.ts` | The results format (`EvalResult`) and the research tables: recall by strategy (Wilson 95% CI), switch loss, recall by fact position, paired comparison with a baseline (cluster bootstrap 95% CI). |
+| `statistics.ts` | Mean, median, percentile, standard deviation, Wilson interval, seeded random numbers, bootstrap and cluster bootstrap. No external libraries. |
+| `table.ts` | Table type with Markdown and CSV output. |
+| `writeReport.ts` | Writes `report.md` + one CSV per table into `reports/<name>-<time>/`; reads `--option value` arguments. |
+
+### `src/tools/` - project checks
+
+| File | What it does |
+|---|---|
+| `checkDocs.ts` | `npm run check:docs`: every file mentioned in the Markdown docs must exist (lines containing "planned" or "(proposed)" are skipped). |
+| `checkSecrets.ts` | `npm run check:secrets`: scans project files for API keys and tokens (`.env` is skipped). |
+
+### `tests/`
+
+| File | What it covers |
+|---|---|
+| `sqliteStore.test.ts` | Saving, ordering, separation and clearing of messages; Armenian text; role check |
+| `storage.test.ts` | Settings, events and run stores, daily totals, cost formula, shared database, upgrades from old database versions |
+| `contextBuilder.test.ts` | Last-n selection, budget, errors, token estimate |
+| `openaiCompatible.test.ts` | Requests and responses against a fake server; optional settings; every error reason |
+| `queue.test.ts` | Order within a conversation, parallelism across conversations, errors |
+| `models.test.ts` | `models.json` validation (including the shipped file), registry availability rules, limits |
+| `limits.test.ts` | Quotas and limits, warnings, UTC day boundary |
+| `orchestrator.test.ts` | Full pipeline with fake models: replies, history, runs, all commands, model switching, limits, errors, concurrency, review regressions |
+| `security.test.ts` | Key redaction, prompt-injection roles, SQL injection, conversation isolation, secret scanner, docs checker |
+| `analysis.test.ts` | Statistics formulas against known values, tables, all report tables (with made-up test data) |
+| `cli.test.ts` | `analyze` and `analyze:eval` run as real processes |
+| `e2e.test.ts` | The real bot process against a fake Mattermost (HTTP + WebSocket) and a fake provider |
+| `helpers.ts` | Starting scripts as processes; waiting for conditions (not a test file) |
+
+## 3. Conventions
+
+- **TypeScript strict.** With `exactOptionalPropertyTypes`, leave optional properties out instead of setting them to `undefined`.
+- **Names describe meaning**: `conversationId`, `activeModel`, `replyText`, not `id`, `m`, `r`.
+- **Comments explain why**, not what the line obviously does. Every file has a short note on its role.
+- **Interfaces at boundaries** (`ConversationStore`, `SettingsStore`, `RunStore`, `EventStore`, `ModelProvider`), so tests use fakes.
+- **Config over constants**: models, prices, quotas, limits, prompt in `models.json`; secrets only in `.env`.
+- **Every model call is recorded** as a run (also failures). Only the provider call itself is inside the error handler, so our own bugs are not counted as provider failures.
+- **Tests**: every new module gets tests; no real API calls in tests; test data is made up and labelled as such.
+- **Imports** use the `.js` extension (Node ESM rule), even for `.ts` files.
+- **Before committing:** `npm run check` (typecheck, tests, docs check, secret check).
+
+## 4. Scripts
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Start the bot; restart on file changes |
+| `npm test` | All tests (about 5 seconds) |
+| `npm run test:coverage` | Tests with a coverage table |
+| `npm run typecheck` | TypeScript check without building |
+| `npm run check` | typecheck + tests + docs check + secret check (run before every commit) |
+| `npm run check:docs` / `npm run check:secrets` | The two project checks separately |
+| `npm run analyze -- [--db ./data/app.db] [--out ./reports]` | Report from the live bot's database |
+| `npm run analyze:eval -- --results <file.jsonl> [--baseline last-n]` | Report from evaluation results |
+
+## 5. Common tasks
+
+**Add a model:** add an entry to `models.json` (`id`, `provider`, `model`, `contextTokens`, `maxOutputTokens`, prices, optional `enabled`, `requestsPerDay`, `tokensPerDay`, `notes`). For a new provider, add it with `baseUrl` and `apiKeyEnv`, and the key name to `.env.example`. Restart; check the start log or `!model`.
+
+**Add a command:** add the name to `CommandName`, `KNOWN_COMMANDS` and `COMMANDS_TEXT` in `commands.ts`, a `case` in `CommandHandlers.run`, and tests in `orchestrator.test.ts`.
+
+**Change the database:** add a new step at the end of `MIGRATIONS` in `storage/sqlite.ts`, then a store class that receives the shared `DatabaseSync`. Test the upgrade like in `storage.test.ts`.
+
+**Add a memory strategy (M4):** see `docs/memory-strategies.md` and the draft `MemoryStrategy` interface in `docs/architecture.md`. The orchestrator currently calls `buildContext` directly; it will call the selected strategy instead, and write the strategy name into every run (`MEMORY_STRATEGY` in `deps.ts` today).
+
+## 6. Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request (no API keys needed). A red CI means: do not merge. Locally, `npm run check` runs the same checks except gitleaks and `npm audit`. There is no deployment (CD) step yet, because the bot runs on the developer's machine; a Docker image could be added later.
+
+## 7. Change log
+
+Every change is listed in `CHANGELOG.md` at the repository root. Add an entry with each change.

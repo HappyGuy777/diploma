@@ -11,10 +11,16 @@ function required(name: string): string {
   return value.trim();
 }
 
+function optional(name: string, fallback: string): string {
+  return (process.env[name] ?? '').trim() || fallback;
+}
+
 export const config = {
   // Remove trailing slashes so we can safely append paths
   mattermostUrl: required('MATTERMOST_URL').replace(/\/+$/, ''),
   botToken: required('MATTERMOST_BOT_TOKEN'),
   // Optional: where the SQLite file lives
-  databasePath: (process.env.DATABASE_PATH ?? '').trim() || './data/app.db',
+  databasePath: optional('DATABASE_PATH', './data/app.db'),
+  // Optional: which models file to use (models, prices, limits; no secrets)
+  modelsConfigPath: optional('MODELS_CONFIG', './models.json'),
 };

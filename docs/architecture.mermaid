@@ -1,72 +1,77 @@
 flowchart TB
   subgraph USERS["Users"]
-    H["Human users<br/>web, desktop, mobile"]
-    S["AI-simulated users<br/>test accounts"]
+    H["Human users<br/>web, desktop"]
   end
 
   subgraph MM["Mattermost server - self-hosted, Docker"]
-    MMS["Channels, DMs, threads<br/>notifications, webhooks"]
+    MMS["DMs, threads, channels<br/>notifications"]
   end
 
   subgraph BOT["Bot service - Node.js / TypeScript"]
-    MA["Mattermost adapter<br/>REST + WebSocket"]
-    CMD["Text commands<br/>!new  !model  !memory  !cost"]
+    MA["Platform adapter: Mattermost<br/>REST + WebSocket"]
+    CMD["Text commands<br/>!new !model !cost !memory !forget"]
 
-    subgraph CORE["Core - independent of Mattermost"]
-      CS["Conversation store<br/>neutral format"]
-      MEM["Memory manager<br/>last N, summary, pinned facts, retrieval"]
-      CB["Context builder<br/>token budget per model"]
-      RT["Model router"]
+    subgraph CORE["Core - independent of Mattermost and providers"]
+      OR["Orchestrator<br/>runs the pipeline"]
+      CS["Conversation store<br/>neutral messages = source of truth"]
+      RT["Model router<br/>active model per conversation"]
+      subgraph MEMG["Memory - research subject"]
+        ST["Memory strategies<br/>S1 last-N, S2 summary, S3 vector,<br/>S4 EGM, S5 VEGM"]
+        IX["Memory indexer<br/>sessions, embeddings,<br/>event extraction, edges"]
+      end
+      CB["Context builder<br/>token budget, packing"]
       AD["Provider adapters<br/>OpenAI-compatible, Ollama, optional Claude"]
-      UC["Usage and cost tracker<br/>price table, budget limits"]
-      NT["Notification module"]
+      UC["Usage and cost tracker<br/>runs, prices, budgets"]
     end
   end
 
-  DB[("SQLite<br/>conversations, memory, usage, config")]
+  DB[("SQLite<br/>messages, conversations, runs,<br/>sessions, events, edges, embeddings")]
 
   subgraph LLM["Model providers"]
-    P1["3 cheap OpenAI-compatible models"]
-    P2["Local model via Ollama"]
+    P1["Cheap hosted chat models"]
+    P2["Local models via Ollama<br/>chat, embeddings, extractor"]
     P3["Claude - optional"]
   end
 
   subgraph EVAL["Evaluation harness - separate from runtime"]
-    SC["Scenario generator<br/>planted facts ledger"]
-    SU["Simulated users"]
-    RUN["Runner<br/>switches model mid-conversation"]
-    JD["Scorer / judge"]
-    RP["Reports<br/>recall, tokens, cost, latency"]
+    SC["Scenarios + ground-truth ledger"]
+    SU["Simulated user"]
+    RUN["Runner<br/>strategy x switch x budget"]
+    JD["Judge + hand spot-checks"]
+    RP["Reports<br/>recall, current-fact accuracy,<br/>tokens, cost, latency"]
   end
 
   H --> MMS
-  S --> MMS
   MMS <--> MA
   MA --> CMD
-  MA --> CS
-  CS <--> MEM
-  MEM --> CB
-  CB --> RT
+  MA --> OR
+  CMD --> OR
+
+  OR --> CS
+  OR --> RT
+  OR --> ST
+  ST --> CB
+  CB --> AD
   RT --> AD
+  OR --> UC
+  OR -.->|"after reply"| IX
+  IX --> AD
+
   AD --> P1
   AD --> P2
   AD --> P3
   AD --> UC
-  UC --> NT
-  NT --> MA
-
-  CMD -->|"switch model"| RT
-  CMD -->|"pin or edit facts"| MEM
-  CMD -->|"show usage"| UC
+  UC -->|"budget warnings"| MA
 
   CS -.-> DB
-  MEM -.-> DB
+  ST -.-> DB
+  IX -.-> DB
   UC -.-> DB
 
   SC --> SU
   SU -.->|"generate messages"| LLM
   SU --> RUN
-  RUN -->|"drives conversations"| CORE
+  RUN -->|"drives conversations"| OR
   SC -->|"ground truth"| JD
   RUN --> JD
   JD --> RP

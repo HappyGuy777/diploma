@@ -1,0 +1,423 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDatabase } from '../src/core/storage/sqlite.js';
+import { SqliteConversationStore } from '../src/core/conversation/sqliteStore.js';
+import { SqliteSettingsStore } from '../src/core/conversation/settings.js';
+import { SqliteEventStore } from '../src/core/conversation/events.js';
+import { SqliteRunStore } from '../src/core/usage/runs.js';
+import { ModelRegistry, type ModelConfig, type ModelsConfig } from '../src/core/models/registry.js';
+import { Orchestrator } from '../src/core/orchestrator/orchestrator.js';
+import type { ConversationLimits } from '../src/core/usage/limits.js';
+import { ProviderError, type ChatMessage, type GenerateOptions, type ModelProvider } from '../src/core/providers/types.js';
+
+// A fake model: records what it was asked and answers with a fixed text (or throws)
+class FakeProvider implements ModelProvider {
+  calls: { messages: ChatMessage[]; options: GenerateOptions | undefined }[] = [];
+  failWith: Error | null = null;
+  delayMs = 0;
+  constructor(readonly id: string, private replyText = `reply from ${id}`) {}
+
+  async generate(messages: ChatMessage[], options?: GenerateOptions) {
+    this.calls.push({ messages, options });
+    if (this.delayMs) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    if (this.failWith) throw this.failWith;
+    return { text: this.replyText, usage: { inputTokens: 1000, outputTokens: 500 }, modelId: `vendor/${this.id}` };
+  }
+}
+
+function model(id: string, overrides: Partial<ModelConfig> = {}): ModelConfig {
+  return {
+    id,
+    provider: 'hosted',
+    model: `vendor/${id}`,
+    contextTokens: 4000,
+    maxOutputTokens: 500,
+    inputPricePerMTok: 0,
+    outputPricePerMTok: 0,
+    enabled: true,
+    requestsPerDay: null,
+    tokensPerDay: null,
+    ...overrides,
+  };
+}
+
+const NO_LIMITS: ConversationLimits = { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 };
+
+interface SetupOptions {
+  env?: Record<string, string>;
+  models?: ModelConfig[];
+  limits?: ConversationLimits;
+  now?: Date;
+  defaultDeleteMode?: 'keep' | 'delete';
+}
+
+// Builds an orchestrator with an in-memory database and fake models
+function setup(options: SetupOptions = {}) {
+  const modelsConfig: ModelsConfig = {
+    defaultModel: 'model-a',
+    defaultTemperature: 0.7,
+    defaultDeleteMode: options.defaultDeleteMode ?? 'keep',
+    systemPrompt: 'You are a test assistant.',
+    limits: options.limits ?? NO_LIMITS,
+    providers: { hosted: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },
+    models: options.models ?? [
+      model('model-a', { inputPricePerMTok: 2, outputPricePerMTok: 4 }),
+      model('model-b'),
+      model('model-off', { enabled: false }),
+    ],
+  };
+  const clockState = { now: options.now ?? new Date('2026-10-17T10:00:00Z') };
+  const clock = () => clockState.now;
+  const db = openDatabase(':memory:');
+  const fakes = new Map<string, FakeProvider>();
+  const models = new ModelRegistry(modelsConfig, options.env ?? { KEY: 'test-key' }, (config) => {
+    const fake = new FakeProvider(config.id);
+    fakes.set(config.id, fake);
+    return fake;
+  });
+  const conversations = new SqliteConversationStore(db);
+  const settings = new SqliteSettingsStore(db);
+  const runs = new SqliteRunStore(db, clock);
+  const events = new SqliteEventStore(db, clock);
+  const orchestrator = new Orchestrator({
+    conversations,
+    settings,
+    runs,
+    events,
+    models,
+    tokenCounter: { count: (text: string) => text.length }, // 1 char = 1 token, easy to reason about
+    systemPrompt: modelsConfig.systemPrompt,
+    defaultTemperature: modelsConfig.defaultTemperature,
+    defaultDeleteMode: modelsConfig.defaultDeleteMode,
+    limits: modelsConfig.limits,
+    clock,
+  });
+  return { orchestrator, conversations, settings, runs, events, clockState, fake: (id: string) => fakes.get(id)! };
+}
+
+// ---------- answering ----------
+
+test('answers with the default model and stores both messages', async () => {
+  const { orchestrator, conversations, fake } = setup();
+  const reply = await orchestrator.handleMessage('c1', 'Hello');
+
+  assert.equal(reply, 'reply from model-a');
+  const stored = conversations.getMessages('c1');
+  assert.deepEqual(stored.map((m) => [m.role, m.content, m.modelId]), [
+    ['user', 'Hello', undefined],
+    ['assistant', 'reply from model-a', 'model-a'],
+  ]);
+  // The model got the system prompt first, then the user message
+  assert.deepEqual(fake('model-a').calls[0]?.messages.map((m) => m.role), ['system', 'user']);
+  assert.equal(fake('model-a').calls[0]?.options?.temperature, 0.7);
+  assert.equal(fake('model-a').calls[0]?.options?.maxTokens, 500);
+});
+
+test('records a run with tokens, cost and strategy', async () => {
+  const { orchestrator, runs } = setup();
+  await orchestrator.handleMessage('c1', 'Hello');
+  const totals = runs.conversationTotals('c1');
+  assert.equal(totals.requests, 1);
+  assert.equal(totals.inputTokens, 1000);
+  assert.equal(totals.outputTokens, 500);
+  // 1000 * $2/M + 500 * $4/M = $0.004
+  assert.ok(Math.abs(totals.costUsd - 0.004) < 1e-12);
+});
+
+test('the second message includes the earlier history', async () => {
+  const { orchestrator, fake } = setup();
+  await orchestrator.handleMessage('c1', 'My budget is 500');
+  await orchestrator.handleMessage('c1', 'What is my budget?');
+  const secondCall = fake('model-a').calls[1]?.messages.map((m) => m.content);
+  assert.deepEqual(secondCall, ['You are a test assistant.', 'My budget is 500', 'reply from model-a', 'What is my budget?']);
+});
+
+test('two quick messages in one conversation are answered in order with full context', async () => {
+  const { orchestrator, fake } = setup();
+  fake('model-a').delayMs = 30; // a slow model
+  await Promise.all([orchestrator.handleMessage('c1', 'first'), orchestrator.handleMessage('c1', 'second')]);
+  // The second call must already see the first reply (no mixed-up context)
+  assert.deepEqual(fake('model-a').calls[1]?.messages.map((m) => m.content), [
+    'You are a test assistant.', 'first', 'reply from model-a', 'second',
+  ]);
+});
+
+// ---------- errors ----------
+
+test('a rate-limit error gives a friendly message and is recorded as an error run', async () => {
+  const { orchestrator, runs, conversations, fake } = setup();
+  fake('model-a').failWith = new ProviderError('Provider model-a returned HTTP 429: slow down', 'model-a', 429);
+  const reply = await orchestrator.handleMessage('c1', 'Hello');
+  assert.match(reply, /rate limit/);
+  assert.equal(runs.conversationTotals('c1').errors, 1);
+  // The user's message is kept so it is part of the next attempt
+  assert.deepEqual(conversations.getMessages('c1').map((m) => m.role), ['user']);
+});
+
+test('without any API key the bot explains what to configure', async () => {
+  const { orchestrator } = setup({ env: {} });
+  const reply = await orchestrator.handleMessage('c1', 'Hello');
+  assert.match(reply, /No AI model is available/);
+  assert.match(reply, /KEY is not set/);
+});
+
+test('a message that does not fit gets a friendly reply', async () => {
+  const { orchestrator } = setup();
+  const reply = await orchestrator.handleMessage('c1', 'x'.repeat(5000)); // budget is 4000 - 500
+  assert.match(reply, /too long/);
+});
+
+// ---------- basic commands ----------
+
+test('!commands and !help list the commands; unknown commands are explained', async () => {
+  const { orchestrator } = setup();
+  assert.match(await orchestrator.handleMessage('c1', '!commands'), /!requests/);
+  assert.match(await orchestrator.handleMessage('c1', '!help'), /!money/);
+  assert.match(await orchestrator.handleMessage('c1', '!dance'), /Unknown command `!dance`/);
+});
+
+test('!temperature shows, sets, validates and resets the value, and records changes', async () => {
+  const { orchestrator, fake, events } = setup();
+  assert.match(await orchestrator.handleMessage('c1', '!temperature'), /0\.7 \(default\)/);
+  assert.match(await orchestrator.handleMessage('c1', '!temperature 0,2'), /set to 0\.2/); // comma accepted
+  assert.match(await orchestrator.handleMessage('c1', '!temperature 5'), /from 0 to 2/);
+  assert.match(await orchestrator.handleMessage('c1', '!temperature abc'), /from 0 to 2/);
+
+  await orchestrator.handleMessage('c1', 'Hi');
+  assert.equal(fake('model-a').calls[0]?.options?.temperature, 0.2);
+
+  assert.match(await orchestrator.handleMessage('c1', '!temperature default'), /reset/);
+  assert.match(await orchestrator.handleMessage('c1', '!temperature'), /0\.7 \(default\)/);
+
+  const changes = events.list('c1').filter((e) => e.type === 'temperature_change').map((e) => e.details);
+  assert.deepEqual(changes, [{ from: 0.7, to: 0.2 }, { from: 0.2, to: 0.7 }]);
+});
+
+test('settings are per conversation', async () => {
+  const { orchestrator } = setup();
+  await orchestrator.handleMessage('c1', '!temperature 0');
+  assert.match(await orchestrator.handleMessage('c2', '!temperature'), /0\.7 \(default\)/);
+});
+
+test('!settings shows model, temperature, strategy and prompt', async () => {
+  const { orchestrator } = setup();
+  await orchestrator.handleMessage('c1', 'Hello');
+  const text = await orchestrator.handleMessage('c1', '!settings');
+  assert.match(text, /model-a/);
+  assert.match(text, /Temperature: 0\.7 \(default\)/);
+  assert.match(text, /Memory strategy: last-n/);
+  assert.match(text, /You are a test assistant\./);
+  assert.match(text, /Messages in this conversation: 2/);
+});
+
+test('!new archives the history by default: kept in the database, never sent to the model again', async () => {
+  const { orchestrator, conversations, events, fake } = setup();
+  await orchestrator.handleMessage('c1', '!temperature 0.1');
+  await orchestrator.handleMessage('c1', 'My secret plan');
+  assert.match(await orchestrator.handleMessage('c1', '!new'), /2 old message\(s\) archived/);
+  assert.equal(conversations.getMessages('c1').length, 0);
+  assert.equal(conversations.countArchived('c1'), 2);
+  assert.match(await orchestrator.handleMessage('c1', '!temperature'), /0\.1/); // settings kept
+
+  await orchestrator.handleMessage('c1', 'Fresh start');
+  const sent = fake('model-a').calls.at(-1)?.messages.map((m) => m.content).join(' ') ?? '';
+  assert.doesNotMatch(sent, /secret plan/); // archived messages are not in the context
+  const reset = events.list('c1').find((e) => e.type === 'conversation_reset');
+  assert.deepEqual(reset?.details, { mode: 'keep', messages: 2 });
+});
+
+test('!deletemode delete makes !new delete; earlier archives are not touched', async () => {
+  const { orchestrator, conversations, events } = setup();
+  await orchestrator.handleMessage('c1', 'first topic');
+  await orchestrator.handleMessage('c1', '!new'); // archived (default keep)
+
+  assert.match(await orchestrator.handleMessage('c1', '!deletemode'), /\*\*keep\*\*.*\(default\)/s);
+  assert.match(await orchestrator.handleMessage('c1', '!deletemode delete'), /\*\*delete\*\*.*archived earlier are not affected/s);
+  await orchestrator.handleMessage('c1', 'second topic');
+  assert.match(await orchestrator.handleMessage('c1', '!new'), /2 old message\(s\) deleted/);
+  assert.equal(conversations.getMessages('c1').length, 0);
+  assert.equal(conversations.countArchived('c1'), 2); // the first topic is still archived
+  assert.deepEqual(events.list('c1').filter((e) => e.type === 'conversation_reset').map((e) => e.details), [
+    { mode: 'keep', messages: 2 },
+    { mode: 'delete', messages: 2 },
+  ]);
+});
+
+test('!deletemode is per conversation, can go back to the default, and rejects other values', async () => {
+  const { orchestrator, settings } = setup();
+  await orchestrator.handleMessage('c1', '!deletemode delete');
+  assert.match(await orchestrator.handleMessage('c2', '!deletemode'), /\*\*keep\*\*/);
+  assert.match(await orchestrator.handleMessage('c1', '!deletemode maybe'), /Use `!deletemode keep`/);
+  assert.match(await orchestrator.handleMessage('c1', '!deletemode DEFAULT'), /\*\*keep\*\*/);
+  assert.equal(settings.get('c1').deleteMode, null);
+  assert.match(await orchestrator.handleMessage('c1', '!settings'), /Delete mode for `!new`: keep \(default\)/);
+});
+
+test('the default delete mode comes from models.json', async () => {
+  const { orchestrator, conversations } = setup({ defaultDeleteMode: 'delete' });
+  await orchestrator.handleMessage('c1', 'hello');
+  assert.match(await orchestrator.handleMessage('c1', '!new'), /deleted/);
+  assert.equal(conversations.countArchived('c1'), 0);
+});
+
+// ---------- !model (M2) ----------
+
+test('!model lists available and unavailable models and marks the active one', async () => {
+  const { orchestrator } = setup();
+  const text = await orchestrator.handleMessage('c1', '!model');
+  assert.match(text, /`model-a` \(active, default\)/);
+  assert.match(text, /`model-b`/);
+  assert.match(text, /`model-off`: disabled in models\.json/);
+});
+
+test('switching keeps the history, sends it to the new model and records the switch point', async () => {
+  const { orchestrator, events, conversations, fake } = setup();
+  await orchestrator.handleMessage('c1', 'My budget is 500');
+
+  const switchReply = await orchestrator.handleMessage('c1', '!model model-b');
+  assert.match(switchReply, /from `model-a` to `model-b`/);
+
+  const reply = await orchestrator.handleMessage('c1', 'What is my budget?');
+  assert.equal(reply, 'reply from model-b');
+  // The new model received the whole earlier conversation, including model-a's reply
+  assert.deepEqual(fake('model-b').calls[0]?.messages.map((m) => m.content), [
+    'You are a test assistant.', 'My budget is 500', 'reply from model-a', 'What is my budget?',
+  ]);
+  // Each stored reply remembers which model wrote it
+  assert.deepEqual(conversations.getMessages('c1').filter((m) => m.role === 'assistant').map((m) => m.modelId), [
+    'model-a', 'model-b',
+  ]);
+  const switchEvent = events.list('c1').find((e) => e.type === 'model_switch');
+  assert.deepEqual(switchEvent?.details, { from: 'model-a', to: 'model-b' });
+  assert.equal(switchEvent?.messageCount, 2); // switched after 2 messages
+});
+
+test('!model rejects unknown and unavailable models and handles "default"', async () => {
+  const { orchestrator, settings, events } = setup();
+  assert.match(await orchestrator.handleMessage('c1', '!model nope'), /Unknown model `nope`/);
+  assert.match(await orchestrator.handleMessage('c1', '!model model-off'), /not available: disabled/);
+  assert.match(await orchestrator.handleMessage('c1', '!model model-a'), /already uses `model-a`/);
+
+  await orchestrator.handleMessage('c1', '!model model-b');
+  assert.match(await orchestrator.handleMessage('c1', '!model default'), /from `model-b` to `model-a`/);
+  assert.equal(settings.get('c1').modelId, null); // follows the default again
+  assert.equal(events.list('c1').filter((e) => e.type === 'model_switch').length, 2);
+});
+
+test('the context budget follows the active model after a switch', async () => {
+  const { orchestrator, fake } = setup({
+    models: [model('model-a', { contextTokens: 4000 }), model('model-small', { contextTokens: 900, maxOutputTokens: 100 })],
+  });
+  // Three long exchanges: they fit model-a (budget 3500) but not model-small (budget 800)
+  for (const letter of ['a', 'b', 'c']) await orchestrator.handleMessage('c1', letter.repeat(300));
+  await orchestrator.handleMessage('c1', '!model model-small');
+  await orchestrator.handleMessage('c1', 'q');
+  const sentToSmall = fake('model-small').calls[0]?.messages ?? [];
+  const sentChars = sentToSmall.reduce((sum, m) => sum + m.content.length, 0);
+  assert.ok(sentChars <= 800, `sent ${sentChars} characters, budget is 800`);
+  assert.equal(sentToSmall.at(-1)?.content, 'q'); // the newest message is always included
+});
+
+// ---------- usage commands and limits (M3) ----------
+
+test('!tokens, !money, !requests and !usage report the numbers', async () => {
+  const { orchestrator } = setup({ models: [model('model-a', { requestsPerDay: 50, inputPricePerMTok: 2, outputPricePerMTok: 4 })] });
+  await orchestrator.handleMessage('c1', 'Hello');
+
+  assert.match(await orchestrator.handleMessage('c1', '!tokens'), /Today: 1,500 \(no limit\) \(1,000 input \+ 500 output\)/);
+  assert.match(await orchestrator.handleMessage('c1', '!money'), /Today: \$0\.0040 \(no limit\)/);
+  assert.match(await orchestrator.handleMessage('c1', '!requests'), /`model-a`: 1 of 50 \(2%\)/);
+  const usage = await orchestrator.handleMessage('c1', '!usage');
+  assert.match(usage, /Tokens in this chat/);
+  assert.match(usage, /Cost of this chat/);
+  assert.match(usage, /Requests today/);
+  assert.match(usage, /1 replies, 0 errors/);
+});
+
+test('the daily request quota of a model blocks further calls until the next UTC day', async () => {
+  const { orchestrator, clockState, fake } = setup({ models: [model('model-a', { requestsPerDay: 2 }), model('model-b')] });
+  await orchestrator.handleMessage('c1', 'one');
+  await orchestrator.handleMessage('c2', 'two'); // quota is shared by all chats
+  const blocked = await orchestrator.handleMessage('c1', 'three');
+  assert.match(blocked, /Daily limit reached: requests to `model-a` today 2 of 2/);
+  assert.equal(fake('model-a').calls.length, 2);
+
+  // Another model still works
+  await orchestrator.handleMessage('c1', '!model model-b');
+  assert.equal(await orchestrator.handleMessage('c1', 'four'), 'reply from model-b');
+
+  // Next day the quota is free again
+  clockState.now = new Date('2026-10-18T00:00:01Z');
+  await orchestrator.handleMessage('c1', '!model model-a');
+  assert.equal(await orchestrator.handleMessage('c1', 'five'), 'reply from model-a');
+});
+
+test('per-conversation token limit warns near the limit, says when it is reached, then blocks', async () => {
+  // Each reply uses 1,500 tokens (fake usage). Limit 3,500 -> warning from 2,800.
+  const { orchestrator, fake } = setup({ limits: { tokensPerDay: 3500, usdPerDay: null, warnAtFraction: 0.8 } });
+  assert.doesNotMatch(await orchestrator.handleMessage('c1', 'one'), /Note:/); // 1,500 used
+  assert.match(await orchestrator.handleMessage('c1', 'two'), /Note: tokens in this chat today: 3000 of 3500 used/);
+  assert.match(await orchestrator.handleMessage('c1', 'three'), /Note: Daily limit reached: tokens in this chat today 4500 of 3500/);
+  assert.match(await orchestrator.handleMessage('c1', 'four'), /^Daily limit reached/);
+  assert.equal(fake('model-a').calls.length, 3); // the fourth message never reached the model
+  // Other conversations are not affected
+  assert.equal(await orchestrator.handleMessage('c2', 'hi'), 'reply from model-a');
+});
+
+test('per-conversation money limit blocks when reached', async () => {
+  const { orchestrator } = setup({
+    models: [model('model-a', { inputPricePerMTok: 1000, outputPricePerMTok: 0 })], // $1 per reply
+    limits: { tokensPerDay: null, usdPerDay: 1, warnAtFraction: 0.8 },
+  });
+  await orchestrator.handleMessage('c1', 'one');
+  assert.match(await orchestrator.handleMessage('c1', 'two'), /Daily limit reached: spending in this chat today \$1\.0000 of \$1\.0000/);
+});
+
+// ---------- regressions found in code review ----------
+
+test('a failure after a successful model call is not recorded as a failed model call', async () => {
+  const { orchestrator, runs } = setup();
+  const realAdd = runs.add.bind(runs);
+  let calls = 0;
+  runs.add = (run) => {
+    calls++;
+    if (run.status === 'ok') throw new Error('disk full');
+    return realAdd(run);
+  };
+  await assert.rejects(orchestrator.handleMessage('c1', 'Hello'), /disk full/); // surfaces as a real error
+  assert.equal(calls, 1); // no extra "error" run was written for a call that succeeded
+});
+
+test('an empty answer is explained and not stored in the history', async () => {
+  const { orchestrator, conversations, fake, runs } = setup();
+  fake('model-a').failWith = new ProviderError('no content', 'model-a', null, 'reply_limit');
+  assert.match(await orchestrator.handleMessage('c1', 'Hello'), /used up its reply length/);
+  assert.deepEqual(conversations.getMessages('c1').map((m) => m.role), ['user']);
+  assert.equal(runs.conversationTotals('c1').errors, 1);
+});
+
+test('!temperature accepts only plain decimal numbers', async () => {
+  const { orchestrator } = setup();
+  for (const odd of ['0x1', '1e0', '0b1', '-0', ' ', '.5']) {
+    assert.match(await orchestrator.handleMessage('c1', `!temperature ${odd}`), /from 0 to 2|Temperature is/, odd);
+  }
+  assert.match(await orchestrator.handleMessage('c1', '!temperature 2'), /set to 2/);
+  assert.match(await orchestrator.handleMessage('c1', '!temperature 0'), /set to 0\b/);
+});
+
+test('timeout and network errors get a "did not respond" message', async () => {
+  const { orchestrator, fake } = setup();
+  fake('model-a').failWith = new ProviderError('timed out', 'model-a', null, 'timeout');
+  assert.match(await orchestrator.handleMessage('c1', 'Hello'), /did not respond/);
+});
+
+test('commands from different conversations do not interfere', async () => {
+  const { orchestrator } = setup();
+  await Promise.all([
+    orchestrator.handleMessage('c1', '!model model-b'),
+    orchestrator.handleMessage('c2', '!temperature 1.5'),
+  ]);
+  assert.match(await orchestrator.handleMessage('c1', '!settings'), /model-b/);
+  assert.match(await orchestrator.handleMessage('c1', '!settings'), /Temperature: 0\.7 \(default\)/);
+  assert.match(await orchestrator.handleMessage('c2', '!settings'), /model-a.*\(default\)/);
+});

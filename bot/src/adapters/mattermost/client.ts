@@ -7,6 +7,7 @@ export type Post = {
   channel_id: string;
   root_id: string;
   message: string;
+  type?: string; // '' for normal posts; 'system_...' for join/leave and other system messages
 };
 
 export type IncomingMessage = {
@@ -55,6 +56,21 @@ export class MattermostClient {
 
     const connect = () => {
       const ws = new WebSocket(wsUrl);
+      // Heartbeat: a connection that silently died would otherwise look open forever.
+      // Every 30s we send a ping; if no pong came back since the last ping, we reconnect.
+      let receivedPong = true;
+      const heartbeat = setInterval(() => {
+        if (!receivedPong) {
+          console.log('WebSocket heartbeat lost, reconnecting');
+          ws.terminate(); // triggers 'close', which reconnects
+          return;
+        }
+        receivedPong = false;
+        ws.ping();
+      }, 30_000);
+      ws.on('pong', () => {
+        receivedPong = true;
+      });
 
       ws.on('open', () => {
         // Mattermost expects an authentication message right after connecting
@@ -87,6 +103,7 @@ export class MattermostClient {
       });
 
       ws.on('close', () => {
+        clearInterval(heartbeat);
         console.log('WebSocket closed, reconnecting in 3s');
         setTimeout(connect, 3000);
       });

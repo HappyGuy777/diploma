@@ -1,0 +1,190 @@
+import { buildContext, ContextTooLargeError, type BuiltContext } from '../context/builder.js';
+import type { AvailableModel } from '../models/registry.js';
+import { ProviderError } from '../providers/types.js';
+import { checkLimits, startOfUtcDay, type LimitCheckResult } from '../usage/limits.js';
+import { computeCost, nonAsciiShare } from '../usage/runs.js';
+import { CommandHandlers } from './commandHandlers.js';
+import { parseCommand } from './commands.js';
+import { MEMORY_STRATEGY, resolveActiveModel, resolveTemperature, type OrchestratorDeps } from './deps.js';
+import { KeyedQueue } from './queue.js';
+
+export type { OrchestratorDeps } from './deps.js';
+
+// Runs the pipeline for one incoming message and returns the reply text.
+// Used by the Mattermost adapter now and by the evaluation harness later.
+//
+//   message ─► command? ─► CommandHandlers
+//          └─► store ─► model + temperature ─► daily limits ─► build context ─► call model
+//                    ─► store reply ─► record run ─► warnings near limits
+export class Orchestrator {
+  private queue = new KeyedQueue();
+  private commands: CommandHandlers;
+  private clock: () => Date;
+  private timer: () => number;
+
+  constructor(private deps: OrchestratorDeps) {
+    this.commands = new CommandHandlers(deps);
+    this.clock = deps.clock ?? (() => new Date());
+    this.timer = deps.timer ?? (() => performance.now());
+  }
+
+  // Messages of the same conversation are handled one after another (see KeyedQueue).
+  handleMessage(conversationId: string, text: string): Promise<string> {
+    return this.queue.run(conversationId, () => this.process(conversationId, text));
+  }
+
+  private async process(conversationId: string, text: string): Promise<string> {
+    const command = parseCommand(text);
+    if (command) return this.commands.run(conversationId, command);
+    return this.answer(conversationId, text);
+  }
+
+  // ---------- normal messages ----------
+
+  private async answer(conversationId: string, userText: string): Promise<string> {
+    const { conversations, runs } = this.deps;
+    conversations.addMessage({ conversationId, role: 'user', content: userText });
+
+    const activeModel = resolveActiveModel(this.deps, conversationId);
+    if (!activeModel) return this.noModelText();
+    const modelConfig = activeModel.config;
+    const temperature = resolveTemperature(this.deps, conversationId);
+
+    // Daily limits are checked before calling the model; the user's message stays stored
+    const limitsBefore = this.checkDailyLimits(conversationId, activeModel);
+    if (!limitsBefore.allowed) {
+      return `${limitsBefore.blockedReason}\nYou can switch to another model with \`!model\`, or check \`!usage\`.`;
+    }
+
+    // Strategy "last-n": newest messages that fit, keeping room for the reply
+    let context: BuiltContext;
+    try {
+      context = buildContext(conversations.getMessages(conversationId), {
+        contextWindowTokens: modelConfig.contextTokens,
+        replyReserveTokens: modelConfig.maxOutputTokens,
+        counter: this.deps.tokenCounter,
+        systemPrompt: this.deps.systemPrompt,
+      });
+    } catch (err) {
+      if (err instanceof ContextTooLargeError) {
+        return 'Your message is too long for the current model. Please shorten it or start over with `!new`.';
+      }
+      throw err;
+    }
+
+    const promptText = context.messages.map((message) => message.content).join('\n');
+    const systemMessages = context.messages.filter((message) => message.role === 'system').length;
+    const baseRun = {
+      conversationId,
+      kind: 'answer' as const,
+      modelId: modelConfig.id,
+      providerModel: modelConfig.model,
+      strategy: MEMORY_STRATEGY,
+      temperature,
+      estInputTokens: context.estimatedTokens,
+      promptChars: promptText.length,
+      promptNonAsciiShare: nonAsciiShare(promptText),
+      contextMessages: context.messages.length - systemMessages,
+      droppedMessages: context.droppedCount,
+    };
+
+    // Only the model call is inside try/catch: a failure in our own code afterwards must not be
+    // recorded as a failed model call (it surfaces as a normal error instead).
+    const startedAt = this.timer();
+    let result;
+    try {
+      result = await activeModel.provider.generate(context.messages, {
+        temperature,
+        maxTokens: modelConfig.maxOutputTokens,
+      });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      runs.add({
+        ...baseRun,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        latencyMs: this.timer() - startedAt,
+        status: 'error',
+        error: errorMessage.slice(0, 500),
+      });
+      // The user's message stays stored; it will be part of the context next time.
+      return this.friendlyProviderError(modelConfig.id, err);
+    }
+    const latencyMs = this.timer() - startedAt;
+    const replyText = result.text.trim();
+
+    conversations.addMessage({ conversationId, role: 'assistant', content: replyText, modelId: modelConfig.id });
+    runs.add({
+      ...baseRun,
+      inputTokens: result.usage?.inputTokens ?? null,
+      outputTokens: result.usage?.outputTokens ?? null,
+      costUsd: computeCost(result.usage, {
+        inputPerMTok: modelConfig.inputPricePerMTok,
+        outputPerMTok: modelConfig.outputPricePerMTok,
+      }),
+      latencyMs,
+      status: 'ok',
+      error: null,
+    });
+
+    // Check again with this call included: warn when a limit is close, or say that it is now reached
+    const limitsAfter = this.checkDailyLimits(conversationId, activeModel);
+    const notes = limitsAfter.allowed ? limitsAfter.warnings : [limitsAfter.blockedReason ?? ''];
+    return notes.length > 0 ? `${replyText}\n\n_Note: ${notes.join(' ')}_` : replyText;
+  }
+
+  private checkDailyLimits(conversationId: string, activeModel: AvailableModel): LimitCheckResult {
+    const startOfToday = startOfUtcDay(this.clock());
+    return checkLimits({
+      modelId: activeModel.config.id,
+      modelQuota: {
+        requestsPerDay: activeModel.config.requestsPerDay,
+        tokensPerDay: activeModel.config.tokensPerDay,
+      },
+      modelUsageToday: this.deps.runs.modelTotals(activeModel.config.id, startOfToday),
+      conversationLimits: this.deps.limits,
+      conversationUsageToday: this.deps.runs.conversationTotals(conversationId, startOfToday),
+    });
+  }
+
+  // Turns provider failures into short explanations for the user (details are in the runs table and logs)
+  private friendlyProviderError(modelId: string, err: unknown): string {
+    if (err instanceof ProviderError) {
+      switch (err.reason) {
+        case 'timeout':
+        case 'network':
+          return `Model \`${modelId}\` did not respond (timeout or network problem). Please try again.`;
+        case 'reply_limit':
+          return `Model \`${modelId}\` used up its reply length before writing an answer (reasoning models think first). Try a shorter question, or raise "maxOutputTokens" in models.json.`;
+        case 'empty_response':
+          return `Model \`${modelId}\` returned an empty answer. Please try again or rephrase.`;
+        case 'invalid_response':
+          return `Model \`${modelId}\` returned an unexpected response. Please try again later or switch with \`!model\`.`;
+        case 'http':
+          break; // explained below by status code
+      }
+      if (err.status === 429) {
+        return `Model \`${modelId}\` hit its rate limit (free tiers have per-minute and per-day limits). Please try again later or switch with \`!model\`.`;
+      }
+      if (err.status === 401 || err.status === 403) {
+        return `Model \`${modelId}\` rejected the API key. Check the key in bot/.env and restart the bot.`;
+      }
+      return `Model \`${modelId}\` returned an error (HTTP ${err.status}). Please try again later or switch with \`!model\`.`;
+    }
+    console.error('Unexpected error while generating a reply', err);
+    return 'Something went wrong while generating the reply. Please try again.';
+  }
+
+  private noModelText(): string {
+    const missing = this.deps.models
+      .unavailable()
+      .map((model) => `- \`${model.config.id}\`: ${model.reason}`)
+      .join('\n');
+    return [
+      'No AI model is available yet, so I cannot answer.',
+      'Add an API key to bot/.env and restart the bot (see docs/setup-guide.md).',
+      missing ? `\nConfigured models:\n${missing}` : '',
+    ].join('\n');
+  }
+}

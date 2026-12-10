@@ -1,0 +1,131 @@
+# Changelog
+
+All changes to the project, newest first. Each entry: what changed, why, and which files.
+
+## 2026-12-08 - Repository brought up to date (M2/M3 code, CI, docs)
+
+**Why:** a review found that the WSL git repository had only the early M1 code (17 tests), while the docs described M2/M3 (104 tests). The code had stayed in the Desktop copy. The student allowed bringing the project up to date once.
+
+**Changed**
+- Code from the Desktop copy synced into `bot/` (orchestrator, model registry, `!model`, usage limits and commands, storage migrations, analysis, project checks, 10 new test files, `bot/models.json`, `bot/.env.example`). `bot/.env` and `CLAUDE.md` were not touched (the WSL `CLAUDE.md` is newer).
+- `github-ci/` renamed to `.github/` (CI and Dependabot are now active after push); `github-ci/README.md` removed.
+- `ws` updated to 8.23.1 (security advisory GHSA-37g9-w4hg-h9qr, high; within the existing `^8.22.0` range) - `bot/package-lock.json`.
+- Windows `*:Zone.Identifier` files deleted; pattern added to `.gitignore`.
+- `README.md`: status and next steps, coverage, thesis language decided, section 14 replaced by a pointer to `CLAUDE.md`, `CLAUDE.md` in the documentation map. `docs/setup-guide.md`: CI folder note. `docs/HANDOFF.md`, `docs/decisions.md` (sync record, research-design proposals), `docs/ai-usage-log.md`.
+
+**Verified (in the WSL repository, 2026-12-08):** `npm ci`; `npm run check` (typecheck, 104 tests, docs and secret checks) passes; coverage about 86% of lines; `npm audit` finds 0 vulnerabilities; the existing `bot/data/app.db` (schema version 0, 12 messages) upgrades to version 4 with all messages kept (tested on a copy).
+
+**Not verified:** real providers and real Mattermost; CI on GitHub (runs after push); gitleaks and actionlint were not run locally.
+
+**Security checklist:** no new data stored or sent; no new input paths; no new secrets; one dependency update (security fix). Known gaps unchanged.
+
+**What the student must do:** review the diff; commit and merge the branch `sync-desktop-m2-m3`; push and check CI; delete the `bot/.env` copy in the Desktop folder (keys belong only in the WSL `bot/.env`); add any new variable names from `bot/.env.example` to the WSL `bot/.env` (for example `OPENROUTER_API_KEY`); then the live test.
+
+## 2026-10-17 (5) - Working rules for AI assistants updated
+
+**Why:** the student asked to add the policies agreed in this session to the assistant instructions.
+
+**Changed**
+- `README.md` section 14 rewritten and grouped: role (co-worker developer and mentor), how to work, approval and change control, quality gate (full checks, tests with every change, independent review, state what was not verified, green CI), documentation, security and privacy, honesty, engineering rules (migrations, runs), delivery workflow (Desktop copy, `.github` workaround, next steps), and a definition of done.
+- `README.md` section 15: new rules go into section 14 and the changelog.
+- `docs/HANDOFF.md` section 7 points to the rules.
+
+## 2026-10-17 (4) - `!new` keeps messages by default; `!deletemode`
+
+**Why:** the student decided that `!new` should keep the old messages by default (useful for research) and that each chat can choose with a new command.
+
+**Added**
+- `!deletemode` (show), `!deletemode keep`, `!deletemode delete`, `!deletemode default` - per chat - `src/core/orchestrator/commandHandlers.ts`, `commands.ts`.
+- Migration 4: `messages.archived_at` (archived messages are kept but never sent to a model) and `conversation_settings.delete_mode`.
+- `ConversationStore.archive()` and `countArchived()`; `clear()` now deletes only the active history and returns the count - `src/core/conversation/store.ts`, `sqliteStore.ts`.
+- `defaultDeleteMode` in `bot/models.json` (optional, default `"keep"`).
+- Tests for archiving, delete mode, per-chat setting and config. Total 104.
+
+**Changed**
+- `!new` archives (mode `keep`, default) or deletes (mode `delete`) the active history and says how many messages were affected; the reset event records the mode.
+- `!settings` shows the delete mode and the number of archived messages.
+- Docs: README, setup guide, developer guide, security (privacy section), architecture, glossary, decisions, HANDOFF, ai-usage-log.
+
+**Note:** changing the mode does not delete messages archived earlier. A command to delete archived messages (`!forget`) is still a stretch goal.
+
+## 2026-10-17 (3) - M2 model switching, M3 usage limits, analysis scripts, CI and security
+
+**Why:** the student chose M2, all three kinds of usage limits with specific commands, research analysis scripts, CI/CD, a self-check of the code and security checks (for defense questions about security and privacy).
+
+**Added**
+- `!model` (list / switch / `default`), switches recorded with the switch point - `src/core/orchestrator/commandHandlers.ts`, `src/core/conversation/events.ts`.
+- Daily quotas and limits: requests and tokens per model (shared), tokens and USD per chat; checked before and after each call - `src/core/usage/limits.ts`; values in `bot/models.json` (`requestsPerDay`, `tokensPerDay`, `limits`).
+- Commands `!commands` (alias `!help`), `!usage`, `!tokens`, `!requests`, `!money` (aliases `!models`, `!cost`) - `src/core/usage/report.ts`.
+- Migration 3: table `conversation_events`; run columns `prompt_chars`, `prompt_non_ascii_share`, `context_messages`, `dropped_messages`; indexes for daily queries.
+- Research analysis: `npm run analyze` and `npm run analyze:eval` - `src/analysis/*` (statistics without external libraries).
+- Project checks: `npm run check:docs`, `npm run check:secrets`, `npm run check`, `npm run test:coverage` - `src/tools/*`.
+- CI: `.github/workflows/ci.yml` (validated with actionlint), `.github/dependabot.yml`.
+- `docs/security.md` (threat model, privacy, known gaps, checklist).
+- Tests: `limits`, `security`, `analysis`, `cli`, `e2e` (real bot process with fake Mattermost and fake provider), more storage/model/orchestrator/provider tests. Total 99 (was 45).
+
+**Changed**
+- Orchestrator split: `deps.ts` (shared rules) and `commandHandlers.ts`; `!settings` no longer shows usage (see `!usage`).
+- Provider adapter: timeout covers the whole response; non-JSON, empty and "reply limit reached" answers become clear errors; API key redacted from error bodies.
+- `models.json`: limits and quotas added; gpt-oss-20b reply limit 2048 (reasoning model).
+- `modelsConfig.ts`: checks `defaultModel`, `defaultTemperature` (0-2), `warnAtFraction` (above 0, at most 1).
+- Mattermost client: 30-second heartbeat; `index.ts` ignores system posts.
+- `.gitignore`: `reports`. `package.json`: new scripts, `engines.node >= 22.5`.
+- Docs: README, developer guide (full file map), setup guide, architecture, decisions, glossary, evaluation (results format), HANDOFF, ai-usage-log.
+
+**Fixed (found by an independent review agent)**
+- A failure after a successful model call was recorded as a failed model call.
+- Empty model answers were stored as assistant messages and sent back to the model later.
+- Some provider failures (non-JSON body, slow body, empty content) gave a generic or misleading message.
+- Paired comparison could pair runs on different models; intervals treated repeated runs of one scenario as independent.
+- `!temperature 0x1` was accepted; CSV quoting missed `\r`; a failed migration rollback could hide the original error.
+
+**Not changed (on purpose)**
+- `!new` still deleted messages at that point (changed in entry (4)).
+- No retry on rate limits; messages sent during a WebSocket reconnect are not caught up.
+
+**Needs the student:** copy files; rename the folder `github-ci` to `.github` (the remote tools may not write `.github` directly; see `github-ci/README.md`); `npm install`, `npm run check`, live test, push and check CI.
+
+## 2026-10-17 (2) - M1: bot answers with real models
+
+**Why:** finish M1 (bot answers through a real model) with the items chosen by the student: orchestrator, per-conversation queue, temperature setting, runs table; plus `!settings`, `!temperature`, `!help`. Free-tier hosted providers first (Groq, OpenRouter).
+
+**Added**
+- `bot/models.json` - models, providers, budgets, prices, default temperature, system prompt (Groq gpt-oss-20b default, Groq qwen3.8-27b, OpenRouter gemma-4-31b free; Gemini and Ollama entries disabled).
+- `bot/src/modelsConfig.ts` - loads and validates `models.json`.
+- `bot/src/core/storage/sqlite.ts` - shared database opening with numbered migrations (`PRAGMA user_version`); new tables `conversation_settings` and `runs`.
+- `bot/src/core/conversation/settings.ts` - per-conversation model and temperature.
+- `bot/src/core/usage/runs.ts` - one row per model call (tokens, cost, latency, status); summary; cost formula.
+- `bot/src/core/models/registry.ts` - which models are usable (enabled + key set), default model, reasons for unavailable ones.
+- `bot/src/core/orchestrator/orchestrator.ts` - the pipeline (moved out of `index.ts`), friendly error messages.
+- `bot/src/core/orchestrator/commands.ts` - `!help`, `!new`, `!settings`, `!temperature`.
+- `bot/src/core/orchestrator/queue.ts` - one message at a time per conversation.
+- Tests: `queue`, `storage`, `models`, `orchestrator`; more provider tests. Total 45 (was 17).
+- Docs: `docs/developer-guide.md` (file map, conventions), `docs/setup-guide.md` (install, keys, run, troubleshooting), this changelog.
+
+**Changed**
+- `providers/types.ts` - `GenerateOptions` (temperature, maxTokens, seed); `ProviderError` with HTTP status.
+- `providers/openaiCompatible.ts` - sends optional settings only when set; timeouts and network failures become `ProviderError`.
+- `conversation/sqliteStore.ts` - schema moved to `storage/sqlite.ts`; accepts a shared database.
+- `config.ts` - adds `MODELS_CONFIG` (default `./models.json`).
+- `index.ts` - only wiring; replies come from the orchestrator; tells the user when something fails.
+- `.env.example` - provider key variables.
+- Docs: README (status, docs map, setup now in setup-guide), decisions, architecture, glossary, HANDOFF, ai-usage-log.
+
+**Not changed (on purpose)**
+- `!model` switching stays in M2 (the registry and settings already support it).
+- `!new` still deletes the conversation's messages (runs and settings are kept).
+- No automatic retry on rate limits yet.
+
+**Needs the student:** provider keys in `bot/.env`; a real test in Mattermost; confirm the free model names still work.
+
+## 2026-10-17 (1) - Documentation restructure
+
+**Why:** align the project description with the refined research focus (EGM/VEGM) and make the docs easier to navigate.
+
+- Main README moved to the repository root; `docs/README.md` became a pointer.
+- Added `docs/glossary.md`, `docs/architecture.md`, `docs/memory-strategies.md`, `docs/evaluation.md`, `docs/related-work.md` (unverified draft), `docs/future-work.md`.
+- Updated `docs/architecture.mermaid`, `docs/decisions.md`, `docs/HANDOFF.md`, `docs/ai-usage-log.md`.
+
+## 2026-10-04 - M0 and first M1 steps
+
+- Echo bot, Mattermost adapter, SQLite conversation store, `!new`, context builder, OpenAI-compatible provider adapter, 17 tests. (Summarised afterwards from `docs/ai-usage-log.md`.)
