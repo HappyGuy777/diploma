@@ -52,3 +52,21 @@ test('database rejects an invalid role', () => {
   );
   store.close();
 });
+
+test('archive hides messages from the active history but keeps them; clear deletes only active ones', () => {
+  const store = new SqliteConversationStore(':memory:', () => new Date('2026-10-17T10:00:00Z'));
+  store.addMessage({ conversationId: 'c', role: 'user', content: 'old 1' });
+  store.addMessage({ conversationId: 'c', role: 'assistant', content: 'old 2' });
+  store.addMessage({ conversationId: 'other', role: 'user', content: 'not mine' });
+
+  assert.equal(store.archive('c'), 2);
+  assert.equal(store.getMessages('c').length, 0);
+  assert.equal(store.countArchived('c'), 2);
+  assert.equal(store.getMessages('other').length, 1); // other conversations untouched
+
+  store.addMessage({ conversationId: 'c', role: 'user', content: 'new' });
+  assert.equal(store.clear('c'), 1); // only the active message
+  assert.equal(store.countArchived('c'), 2); // archive survives
+  assert.equal(store.archive('c'), 0); // nothing active left
+  store.close();
+});

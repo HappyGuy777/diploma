@@ -1,0 +1,71 @@
+# Continuous integration: runs on every push and pull request.
+# Job "test":     type check, all tests with coverage, documentation links.
+# Job "security": secret scan of the whole git history, our own secret check, dependency audit.
+# Nothing here needs API keys: all tests use fake models and a fake Mattermost on localhost.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch: # allows a manual run from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, tests, docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bot/package-lock.json
+      - name: Install exact dependencies from package-lock.json
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Tests with coverage
+        run: npm run test:coverage
+      - name: Documentation points only to existing files
+        run: npm run check:docs
+
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, so secrets in old commits are found too
+      - name: Secret scan of all commits (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bot/package-lock.json
+      - name: Install exact dependencies
+        working-directory: bot
+        run: npm ci
+      - name: Project secret check (same as npm run check:secrets locally)
+        working-directory: bot
+        run: npm run check:secrets
+      - name: Known vulnerabilities in runtime dependencies (fails on high or critical)
+        working-directory: bot
+        run: npm audit --omit=dev --audit-level=high
+      - name: Known vulnerabilities in all dependencies (report only)
+        working-directory: bot
+        run: npm audit || true

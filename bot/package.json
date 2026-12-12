@@ -1,12 +1,18 @@
 {
   "name": "bot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test tests/*.test.ts",
     "dev": "tsx watch src/index.ts",
-    "typecheck": "tsc --noEmit"
+    "test": "tsx --test tests/*.test.ts",
+    "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-include=src/** tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check:docs": "tsx src/tools/checkDocs.ts",
+    "check:secrets": "tsx src/tools/checkSecrets.ts",
+    "check": "npm run typecheck && npm test && npm run check:docs && npm run check:secrets",
+    "analyze": "tsx src/analysis/analyzeRuns.ts",
+    "analyze:eval": "tsx src/analysis/analyzeEval.ts"
   },
   "keywords": [],
   "author": "",
@@ -21,5 +27,8 @@
     "dotenv": "^18.0.5",
     "ws": "^8.22.0"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  }
 }

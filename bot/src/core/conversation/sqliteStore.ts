@@ -1,6 +1,5 @@
-import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import { openDatabase } from '../storage/sqlite.js';
 import type { ConversationStore } from './store.js';
 import type { Message, NewMessage, Role } from './types.js';
 
@@ -28,39 +27,36 @@ function rowToMessage(r: Row): Message {
 
 export class SqliteConversationStore implements ConversationStore {
   private db: DatabaseSync;
+  private ownsDb: boolean;
   private insert: StatementSync;
   private select: StatementSync;
   private remove: StatementSync;
+  private archiveActive: StatementSync;
+  private countArchivedStatement: StatementSync;
 
-  // path: a file path, or ':memory:' for an in-memory database (used in tests)
-  constructor(path: string) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
-
-    // Wait up to 5s instead of failing at once when the file is busy;
-    // WAL mode lets reads and writes overlap
-    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
-
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        conversation_id TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('system', 'user', 'assistant')),
-        content TEXT NOT NULL,
-        model_id TEXT,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_messages_conversation
-        ON messages (conversation_id, id);
-    `);
+  // Pass a path (the store opens its own database, as before)
+  // or an already opened database shared with other stores.
+  constructor(
+    pathOrDb: string | DatabaseSync,
+    private clock: () => Date = () => new Date(),
+  ) {
+    this.ownsDb = typeof pathOrDb === 'string';
+    this.db = typeof pathOrDb === 'string' ? openDatabase(pathOrDb) : pathOrDb;
 
     this.insert = this.db.prepare(
       'INSERT INTO messages (conversation_id, role, content, model_id, created_at) VALUES (?, ?, ?, ?, ?)',
     );
     this.select = this.db.prepare(
-      'SELECT id, conversation_id, role, content, model_id, created_at FROM messages WHERE conversation_id = ? ORDER BY id ASC',
+      'SELECT id, conversation_id, role, content, model_id, created_at FROM messages WHERE conversation_id = ? AND archived_at IS NULL ORDER BY id ASC',
     );
-    this.remove = this.db.prepare('DELETE FROM messages WHERE conversation_id = ?');
+    // Only the active history: archived messages stay until someone removes them on purpose
+    this.remove = this.db.prepare('DELETE FROM messages WHERE conversation_id = ? AND archived_at IS NULL');
+    this.archiveActive = this.db.prepare(
+      'UPDATE messages SET archived_at = ? WHERE conversation_id = ? AND archived_at IS NULL',
+    );
+    this.countArchivedStatement = this.db.prepare(
+      'SELECT COUNT(*) AS archived FROM messages WHERE conversation_id = ? AND archived_at IS NOT NULL',
+    );
   }
 
   addMessage(msg: NewMessage): Message {
@@ -80,11 +76,20 @@ export class SqliteConversationStore implements ConversationStore {
     return rows.map(rowToMessage);
   }
 
-  clear(conversationId: string): void {
-    this.remove.run(conversationId);
+  clear(conversationId: string): number {
+    return Number(this.remove.run(conversationId).changes);
   }
 
+  archive(conversationId: string): number {
+    return Number(this.archiveActive.run(this.clock().toISOString(), conversationId).changes);
+  }
+
+  countArchived(conversationId: string): number {
+    return (this.countArchivedStatement.get(conversationId) as { archived: number }).archived;
+  }
+
+  // Closes the database only if this store opened it
   close(): void {
-    this.db.close();
+    if (this.ownsDb) this.db.close();
   }
 }

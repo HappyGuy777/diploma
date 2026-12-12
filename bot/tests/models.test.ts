@@ -1,0 +1,98 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parseModelsConfig } from '../src/modelsConfig.js';
+import { ModelRegistry, type ModelsConfig } from '../src/core/models/registry.js';
+import type { ModelProvider } from '../src/core/providers/types.js';
+
+function validConfig(): Record<string, unknown> {
+  return {
+    defaultModel: 'b',
+    defaultTemperature: 0.7,
+    systemPrompt: 'Be helpful.',
+    providers: {
+      hosted: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'HOSTED_KEY' },
+      local: { baseUrl: 'http://localhost:11434/v1', apiKeyEnv: null },
+    },
+    models: [
+      { id: 'a', provider: 'local', model: 'local-model', contextTokens: 4000, maxOutputTokens: 500, inputPricePerMTok: 0, outputPricePerMTok: 0 },
+      { id: 'b', provider: 'hosted', model: 'vendor/b', contextTokens: 8000, maxOutputTokens: 1000, inputPricePerMTok: 1, outputPricePerMTok: 2 },
+      { id: 'c', provider: 'hosted', model: 'vendor/c', contextTokens: 8000, maxOutputTokens: 1000, inputPricePerMTok: 0, outputPricePerMTok: 0, enabled: false },
+    ],
+  };
+}
+
+// A provider factory that creates simple fakes instead of real HTTP clients
+const fakeFactory = (model: { id: string }): ModelProvider => ({
+  id: model.id,
+  generate: async () => ({ text: 'fake', usage: null, modelId: model.id }),
+});
+
+test('the models.json shipped with the bot is valid', () => {
+  const raw = JSON.parse(readFileSync(new URL('../models.json', import.meta.url), 'utf8'));
+  const config = parseModelsConfig(raw);
+  assert.ok(config.models.length > 0);
+  assert.ok(config.models.some((m) => m.id === config.defaultModel));
+});
+
+test('validation explains what is wrong', () => {
+  const broken = validConfig();
+  (broken['models'] as Record<string, unknown>[])[0]!['contextTokens'] = 'big';
+  assert.throws(() => parseModelsConfig(broken), /models\[0\].*contextTokens/);
+
+  const tooLargeReply = validConfig();
+  (tooLargeReply['models'] as Record<string, unknown>[])[0]!['maxOutputTokens'] = 4000;
+  assert.throws(() => parseModelsConfig(tooLargeReply), /maxOutputTokens/);
+
+  const duplicate = validConfig();
+  (duplicate['models'] as Record<string, unknown>[])[1]!['id'] = 'a';
+  assert.throws(() => parseModelsConfig(duplicate), /used twice/);
+});
+
+test('"enabled" is optional and defaults to true', () => {
+  const config = parseModelsConfig(validConfig());
+  assert.deepEqual(config.models.map((m) => m.enabled), [true, true, false]);
+});
+
+test('registry uses only models whose key is set and that are enabled', () => {
+  const config: ModelsConfig = parseModelsConfig(validConfig());
+
+  const withoutKey = new ModelRegistry(config, {}, fakeFactory);
+  assert.deepEqual(withoutKey.list().map((m) => m.config.id), ['a']); // local model needs no key
+  assert.equal(withoutKey.defaultId, 'a'); // configured default "b" has no key -> first available
+  assert.deepEqual(
+    withoutKey.unavailable().map((m) => [m.config.id, m.reason]),
+    [['b', 'HOSTED_KEY is not set'], ['c', 'disabled in models.json']],
+  );
+
+  const withKey = new ModelRegistry(config, { HOSTED_KEY: 'secret' }, fakeFactory);
+  assert.equal(withKey.defaultId, 'b');
+  assert.ok(withKey.get('b'));
+  assert.equal(withKey.get('c'), undefined);
+});
+
+test('limits and quotas are optional; missing values mean "no limit"', () => {
+  const config = parseModelsConfig(validConfig());
+  assert.deepEqual(config.limits, { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 });
+  assert.equal(config.models[0]?.requestsPerDay, null);
+
+  const withLimits = { ...validConfig(), limits: { tokensPerDayPerConversation: 1000, usdPerDayPerConversation: 0.5, warnAtFraction: 0.9 } };
+  assert.deepEqual(parseModelsConfig(withLimits).limits, { tokensPerDay: 1000, usdPerDay: 0.5, warnAtFraction: 0.9 });
+
+  const badFraction = { ...validConfig(), limits: { warnAtFraction: 2 } };
+  assert.throws(() => parseModelsConfig(badFraction), /warnAtFraction/);
+});
+
+test('config mistakes that would break every request are rejected at start', () => {
+  assert.throws(() => parseModelsConfig({ ...validConfig(), defaultModel: 'typo' }), /defaultModel.*not in the models list/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), defaultTemperature: 5 }), /defaultTemperature/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), limits: { warnAtFraction: 0 } }), /warnAtFraction/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), providers: { hosted: { baseUrl: 'x', apiKeyEnv: '' } } }), /apiKeyEnv/);
+  assert.throws(() => parseModelsConfig([]), /JSON object/);
+});
+
+test('defaultDeleteMode is optional ("keep") and must be keep or delete', () => {
+  assert.equal(parseModelsConfig(validConfig()).defaultDeleteMode, 'keep');
+  assert.equal(parseModelsConfig({ ...validConfig(), defaultDeleteMode: 'delete' }).defaultDeleteMode, 'delete');
+  assert.throws(() => parseModelsConfig({ ...validConfig(), defaultDeleteMode: 'archive' }), /defaultDeleteMode/);
+});

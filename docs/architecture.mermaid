@@ -1,0 +1,77 @@
+flowchart TB
+  subgraph USERS["Users"]
+    H["Human users<br/>web, desktop"]
+  end
+
+  subgraph MM["Mattermost server - self-hosted, Docker"]
+    MMS["DMs, threads, channels<br/>notifications"]
+  end
+
+  subgraph BOT["Bot service - Node.js / TypeScript"]
+    MA["Platform adapter: Mattermost<br/>REST + WebSocket"]
+    CMD["Text commands<br/>!new !model !cost !memory !forget"]
+
+    subgraph CORE["Core - independent of Mattermost and providers"]
+      OR["Orchestrator<br/>runs the pipeline"]
+      CS["Conversation store<br/>neutral messages = source of truth"]
+      RT["Model router<br/>active model per conversation"]
+      subgraph MEMG["Memory - research subject"]
+        ST["Memory strategies<br/>S1 last-N, S2 summary, S3 vector,<br/>S4 EGM, S5 VEGM"]
+        IX["Memory indexer<br/>sessions, embeddings,<br/>event extraction, edges"]
+      end
+      CB["Context builder<br/>token budget, packing"]
+      AD["Provider adapters<br/>OpenAI-compatible, Ollama, optional Claude"]
+      UC["Usage and cost tracker<br/>runs, prices, budgets"]
+    end
+  end
+
+  DB[("SQLite<br/>messages, conversations, runs,<br/>sessions, events, edges, embeddings")]
+
+  subgraph LLM["Model providers"]
+    P1["Cheap hosted chat models"]
+    P2["Local models via Ollama<br/>chat, embeddings, extractor"]
+    P3["Claude - optional"]
+  end
+
+  subgraph EVAL["Evaluation harness - separate from runtime"]
+    SC["Scenarios + ground-truth ledger"]
+    SU["Simulated user"]
+    RUN["Runner<br/>strategy x switch x budget"]
+    JD["Judge + hand spot-checks"]
+    RP["Reports<br/>recall, current-fact accuracy,<br/>tokens, cost, latency"]
+  end
+
+  H --> MMS
+  MMS <--> MA
+  MA --> CMD
+  MA --> OR
+  CMD --> OR
+
+  OR --> CS
+  OR --> RT
+  OR --> ST
+  ST --> CB
+  CB --> AD
+  RT --> AD
+  OR --> UC
+  OR -.->|"after reply"| IX
+  IX --> AD
+
+  AD --> P1
+  AD --> P2
+  AD --> P3
+  AD --> UC
+  UC -->|"budget warnings"| MA
+
+  CS -.-> DB
+  ST -.-> DB
+  IX -.-> DB
+  UC -.-> DB
+
+  SC --> SU
+  SU -.->|"generate messages"| LLM
+  SU --> RUN
+  RUN -->|"drives conversations"| OR
+  SC -->|"ground truth"| JD
+  RUN --> JD
+  JD --> RP
