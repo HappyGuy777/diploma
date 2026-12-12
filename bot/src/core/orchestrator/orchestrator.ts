@@ -1,4 +1,4 @@
-import { buildContext, ContextTooLargeError, type BuiltContext } from '../context/builder.js';
+import { ContextTooLargeError, type BuiltContext } from '../context/builder.js';
 import type { AvailableModel } from '../models/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { checkLimits, startOfUtcDay, type LimitCheckResult } from '../usage/limits.js';
@@ -6,6 +6,7 @@ import { computeCost, nonAsciiShare } from '../usage/runs.js';
 import { CommandHandlers } from './commandHandlers.js';
 import { parseCommand } from './commands.js';
 import { MEMORY_STRATEGY, resolveActiveModel, resolveTemperature, type OrchestratorDeps } from './deps.js';
+import { buildMemoryContext } from './memory.js';
 import { KeyedQueue } from './queue.js';
 
 export type { OrchestratorDeps } from './deps.js';
@@ -56,15 +57,10 @@ export class Orchestrator {
       return `${limitsBefore.blockedReason}\nYou can switch to another model with \`!model\`, or check \`!usage\`.`;
     }
 
-    // Strategy "last-n": newest messages that fit, keeping room for the reply
+    // The memory strategy picks what is sent (the same function backs the `!memory` preview)
     let context: BuiltContext;
     try {
-      context = buildContext(conversations.getMessages(conversationId), {
-        contextWindowTokens: modelConfig.contextTokens,
-        replyReserveTokens: modelConfig.maxOutputTokens,
-        counter: this.deps.tokenCounter,
-        systemPrompt: this.deps.systemPrompt,
-      });
+      context = buildMemoryContext(this.deps, conversations.getMessages(conversationId), activeModel);
     } catch (err) {
       if (err instanceof ContextTooLargeError) {
         return 'Your message is too long for the current model. Please shorten it or start over with `!new`.';

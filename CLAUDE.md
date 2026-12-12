@@ -26,7 +26,7 @@ The assistant is a **co-worker developer and mentor**: it builds, reviews and ex
 
 ## 3. Documentation
 
-9. Every change: an entry in `CHANGELOG.md` (why, added, changed, fixed, what the student must do); the file map in `docs/developer-guide.md` when files are added, moved or removed; `docs/setup-guide.md` when installation, configuration or commands change; status and next steps in `README.md`. After every milestone: the checklist in `docs/security.md` section 6.
+9. Every change: an entry in `CHANGELOG.md` (why, added, changed, fixed, what the student must do) whose heading names the new bot version, with `"version"` in `bot/package.json` bumped to match (feature: 1.1.0 -> 1.2.0, fix: 1.1.0 -> 1.1.1; checked by `npm run check:docs`); the file map in `docs/developer-guide.md` when files are added, moved or removed; `docs/setup-guide.md` when installation, configuration or commands change; status and next steps in `README.md`. After every milestone: the checklist in `docs/security.md` section 6.
 
 ## 4. Security and privacy
 

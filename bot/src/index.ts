@@ -1,5 +1,6 @@
 // Entry point: connects the pieces. No business logic here.
 //   Mattermost (adapter)  ->  Orchestrator (core)  ->  model providers
+import { readFileSync } from 'node:fs';
 import { config } from './config.js';
 import { loadModelsConfig } from './modelsConfig.js';
 import { MattermostClient } from './adapters/mattermost/client.js';
@@ -19,6 +20,16 @@ const database = openDatabase(config.databasePath);
 const modelsConfig = loadModelsConfig(config.modelsConfigPath);
 const models = new ModelRegistry(modelsConfig, process.env);
 
+// The bot version shown by !start / !help. Bump it in package.json with every CHANGELOG entry.
+function readBotVersion(): string {
+  try {
+    const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown };
+    return typeof packageJson.version === 'string' ? packageJson.version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 const orchestrator = new Orchestrator({
   conversations: new SqliteConversationStore(database),
   settings: new SqliteSettingsStore(database),
@@ -30,6 +41,7 @@ const orchestrator = new Orchestrator({
   defaultTemperature: modelsConfig.defaultTemperature,
   defaultDeleteMode: modelsConfig.defaultDeleteMode,
   limits: modelsConfig.limits,
+  botVersion: readBotVersion(),
 });
 
 function logModelStatus(): void {

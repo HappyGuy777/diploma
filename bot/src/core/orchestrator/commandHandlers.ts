@@ -8,6 +8,7 @@ import {
   resolveTemperature,
   type OrchestratorDeps,
 } from './deps.js';
+import { memoryPreviewText } from './memory.js';
 
 const MIN_TEMPERATURE = 0;
 const MAX_TEMPERATURE = 2;
@@ -19,7 +20,9 @@ export class CommandHandlers {
   run(conversationId: string, command: ParsedCommand): string {
     switch (command.name) {
       case 'commands':
-        return COMMANDS_TEXT;
+        return `Bot version ${this.deps.botVersion ?? 'unknown'}\n\n${COMMANDS_TEXT}`;
+      case 'memory':
+        return memoryPreviewText(this.deps, conversationId);
       case 'new':
         return this.newConversation(conversationId);
       case 'deletemode':

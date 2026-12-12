@@ -90,6 +90,7 @@ function setup(options: SetupOptions = {}) {
     defaultTemperature: modelsConfig.defaultTemperature,
     defaultDeleteMode: modelsConfig.defaultDeleteMode,
     limits: modelsConfig.limits,
+    botVersion: '9.9.9',
     clock,
   });
   return { orchestrator, conversations, settings, runs, events, clockState, fake: (id: string) => fakes.get(id)! };
@@ -174,6 +175,78 @@ test('!commands and !help list the commands; unknown commands are explained', as
   assert.match(await orchestrator.handleMessage('c1', '!commands'), /!requests/);
   assert.match(await orchestrator.handleMessage('c1', '!help'), /!money/);
   assert.match(await orchestrator.handleMessage('c1', '!dance'), /Unknown command `!dance`/);
+});
+
+test('!start is the same as !help and shows the bot version first', async () => {
+  const { orchestrator } = setup();
+  const start = await orchestrator.handleMessage('c1', '!start');
+  assert.equal(start, await orchestrator.handleMessage('c1', '!help'));
+  assert.match(start, /^Bot version 9\.9\.9\n/);
+  assert.match(start, /!memory/);
+});
+
+// ---------- !memory (read-only preview) ----------
+
+test('!memory on an empty conversation says only the system prompt is sent', async () => {
+  const { orchestrator } = setup();
+  const reply = await orchestrator.handleMessage('c1', '!memory');
+  assert.match(reply, /Strategy: `last-n` \(S1\) · Model: `model-a`/);
+  assert.match(reply, /Memory is empty/);
+});
+
+test('!memory lists exactly the stored messages the model receives, and is neither stored nor sent', async () => {
+  const { orchestrator, conversations, runs, fake } = setup();
+  await orchestrator.handleMessage('c1', 'My budget is 500');
+  const reply = await orchestrator.handleMessage('c1', '!memory');
+
+  assert.match(reply, /system prompt \+ 2 of 2 stored message\(s\)/);
+  assert.match(reply, /All stored messages fit/);
+  assert.match(reply, /\[1\] user: My budget is 500\n\[2\] assistant \(model-a\): reply from model-a/);
+  // Commands are not part of the history and do not call a model
+  assert.equal(conversations.getMessages('c1').length, 2);
+  assert.equal(runs.conversationTotals('c1').requests, 1);
+  assert.equal(fake('model-a').calls.length, 1);
+});
+
+test('!memory shows which old messages no longer fit, matching the next real call', async () => {
+  // Budget 300 - 100 = 200 tokens; 1 char = 1 token plus 4 per message
+  const { orchestrator, fake } = setup({ models: [model('model-a', { contextTokens: 300, maxOutputTokens: 100 })] });
+  await orchestrator.handleMessage('c1', 'A'.repeat(60));
+  await orchestrator.handleMessage('c1', 'B'.repeat(60));
+  const reply = await orchestrator.handleMessage('c1', '!memory');
+
+  assert.match(reply, /3 of 4 stored message\(s\), about \d+ of 200 tokens/);
+  assert.match(reply, /1 older message\(s\) no longer fit/);
+  assert.doesNotMatch(reply, /AAAA/);
+  assert.match(reply, /\[2\] assistant/); // numbering keeps the position in the stored history
+
+  await orchestrator.handleMessage('c1', 'C');
+  const sent = fake('model-a').calls.at(-1)?.messages.map((m) => m.content).join(' ') ?? '';
+  assert.doesNotMatch(sent, /AAAA/); // the real call dropped the same message
+  assert.match(sent, /BBBB/);
+});
+
+test('!memory mentions archived messages and never shows them', async () => {
+  const { orchestrator } = setup();
+  await orchestrator.handleMessage('c1', 'Old secret plan');
+  await orchestrator.handleMessage('c1', '!new');
+  await orchestrator.handleMessage('c1', 'Fresh start');
+  const reply = await orchestrator.handleMessage('c1', '!memory');
+  assert.match(reply, /2 archived message\(s\)/);
+  assert.doesNotMatch(reply, /secret plan/);
+  assert.match(reply, /Fresh start/);
+});
+
+test('!memory shortens long messages and works without a model', async () => {
+  const { orchestrator } = setup();
+  await orchestrator.handleMessage('c1', 'line one\nline two ' + 'z'.repeat(400));
+  const reply = await orchestrator.handleMessage('c1', '!memory');
+  assert.match(reply, /\[1\] user: line one line two z+…/);
+  assert.doesNotMatch(reply, /z{201}/);
+
+  const { orchestrator: noModels } = setup({ env: {} });
+  await noModels.handleMessage('c1', 'Hello');
+  assert.match(await noModels.handleMessage('c1', '!memory'), /No model is available, so nothing is sent\. Stored messages: 1/);
 });
 
 test('!temperature shows, sets, validates and resets the value, and records changes', async () => {

@@ -12,7 +12,8 @@ Mattermost ──WebSocket──► adapters/mattermost/client.ts
                                ▼
                          core/orchestrator/orchestrator.ts   ← one entry point: handleMessage(conversationId, text)
                                │  queue.ts: one message at a time per conversation
-                               ├─ commands.ts + commandHandlers.ts   "!commands", "!model", "!usage", ...
+                               ├─ commands.ts + commandHandlers.ts   "!commands", "!model", "!usage", "!memory", ...
+                               ├─ memory.ts             what the memory strategy sends (answers and !memory)
                                ├─ conversation/*        messages, per-chat settings, events (model switches)
                                ├─ models/registry.ts    which models are usable (models.json + .env keys)
                                ├─ usage/limits.ts       daily quotas and limits (checked before and after a call)
@@ -67,9 +68,10 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | File | What it does |
 |---|---|
 | `orchestrator.ts` | Handles one message: command or normal message. Normal message: store → active model and temperature → daily limits → build context → call model → store reply → record run → warnings. Turns errors into friendly replies. |
-| `commandHandlers.ts` | Executes the `!` commands: `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`. Records model switches and temperature changes as events. |
-| `commands.ts` | Parses `!command argument`, aliases (`!help`, `!models`, `!cost`) and the command list text. |
-| `deps.ts` | `OrchestratorDeps` (everything passed in from outside), the memory strategy name, and the rules for the active model, temperature and delete mode. |
+| `commandHandlers.ts` | Executes the `!` commands: `!commands` (shows the bot version), `!memory`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`. Records model switches and temperature changes as events. |
+| `commands.ts` | Parses `!command argument`, aliases (`!help`, `!start`, `!models`, `!cost`) and the command list text. |
+| `memory.ts` | `buildMemoryContext()`: what the memory strategy (S1 today) selects for a model call, used by the orchestrator; `memoryPreviewText()`: the read-only `!memory` preview built with the same function. |
+| `deps.ts` | `OrchestratorDeps` (everything passed in from outside, including `botVersion`), the memory strategy name, and the rules for the active model, temperature and delete mode. |
 | `queue.ts` | `KeyedQueue`: runs tasks one at a time per conversation, in parallel across conversations. |
 
 ### `src/core/conversation/` - stored data per conversation
@@ -132,7 +134,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 | File | What it does |
 |---|---|
-| `checkDocs.ts` | `npm run check:docs`: every file mentioned in the Markdown docs must exist (lines containing "planned" or "(proposed)" are skipped). |
+| `checkDocs.ts` | `npm run check:docs`: every file mentioned in the Markdown docs must exist (lines containing "planned" or "(proposed)" are skipped), and the newest `CHANGELOG.md` entry must name the version from `bot/package.json`. |
 | `checkSecrets.ts` | `npm run check:secrets`: scans project files for API keys and tokens (`.env` is skipped). |
 
 ### `tests/`
@@ -186,7 +188,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 **Change the database:** add a new step at the end of `MIGRATIONS` in `storage/sqlite.ts`, then a store class that receives the shared `DatabaseSync`. Test the upgrade like in `storage.test.ts`.
 
-**Add a memory strategy (M4):** see `docs/memory-strategies.md` and the draft `MemoryStrategy` interface in `docs/architecture.md`. The orchestrator currently calls `buildContext` directly; it will call the selected strategy instead, and write the strategy name into every run (`MEMORY_STRATEGY` in `deps.ts` today).
+**Add a memory strategy (M4):** see `docs/memory-strategies.md` and the draft `MemoryStrategy` interface in `docs/architecture.md`. The orchestrator and `!memory` both call `buildMemoryContext()` in `orchestrator/memory.ts`; it will call the selected strategy instead, and write the strategy name into every run (`MEMORY_STRATEGY` in `deps.ts` today).
 
 ## 6. Continuous integration
 
@@ -194,4 +196,4 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 ## 7. Change log
 
-Every change is listed in `CHANGELOG.md` at the repository root. Add an entry with each change.
+Every change is listed in `CHANGELOG.md` at the repository root. Add an entry with each change, and raise `"version"` in `bot/package.json` (feature: 1.1.0 -> 1.2.0; fix: 1.1.0 -> 1.1.1); the entry heading names the new version (`## <date> - v<version> - <title>`). `npm run check:docs` fails if they disagree.

@@ -57,6 +57,7 @@ Grouped by topic; within a group, roughly from basic to advanced.
 | **Reply reserve** | Tokens kept free for the model's answer. |
 | **Context builder / packing** | Putting the selected items into the prompt within the token budget, in a fixed priority order, without duplicates. |
 | **Recency window** | The last few messages, always included by every strategy so the model keeps the immediate flow. |
+| **Memory preview (`!memory`)** | A read-only view of what the memory strategy would send to the model with the next message, with token counts and what no longer fits. Armenian term (proposed, student to confirm): «հիշողության նախադիտում». |
 | **Last-N (S1)** | Baseline strategy: the newest messages that fit into the budget. Older ones are dropped. |
 | **Rolling summary (S2)** | Old messages are compressed into a short summary written by a model; summary + recent messages are sent. |
 | **Pinned facts** | Facts the user marks explicitly (`!memory pin ...`). Always included. |

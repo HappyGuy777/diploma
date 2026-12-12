@@ -64,6 +64,12 @@ Format: date, decision, why, alternatives considered.
 - `ws` updated 8.22.x -> 8.23.1 (within the existing `^8.22.0` range) for advisory GHSA-37g9-w4hg-h9qr (high), so the CI audit passes.
 - README section 14 replaced by a pointer to `CLAUDE.md`, as `CLAUDE.md` itself states.
 
+## 2026-12-12 - `!start`, read-only `!memory`, versioning (decided by the student)
+- **`!start` is an alias of `!help`** (no separate intro text), and the list shows the bot version. Why: one place for the command list; the version tells which build a user or tester talked to.
+- **`!memory` now as a read-only preview** of what the active strategy sends next, pulled forward from the stretch goals. Why: the first live test showed old echo replies being sent by S1, and a preview makes such problems visible; it also helps explain strategies in the demo. Pin/forget and viewing derived memory stay stretch goals. The preview uses the same selection function as real answers; the only difference is that the user's next message is not in it yet and also needs room, so the oldest shown message may drop out (the reply says so).
+- **Every CHANGELOG entry names a version**, and `bot/package.json` is bumped with it (feature: middle number, fix: last number); enforced by `npm run check:docs`. Started at v1.1.0.
+- Work stays on branch `sync-desktop-m2-m3` (student's choice).
+
 ## Proposed, waiting for the student's decision
 - **Research design (from the 2026-12-08 review):** add a no-switch condition with the second model (A->A, B->B, A->B), so switch loss is not confused with model B being weaker.
 - **Research design:** automatically check that every planted fact appears in the simulated user's messages before a scenario is used.
@@ -74,6 +80,7 @@ Format: date, decision, why, alternatives considered.
 - Catch up on messages missed during a WebSocket reconnect.
 - An ESLint setup with security rules (adds dev dependencies).
 - Typing indicator in Mattermost while the model is working.
+- **Say when an answer was cut at the reply limit** (seen live 2026-12-12: a `groq-qwen3.8-27b` answer stopped mid-sentence at exactly 1024 output tokens and was shown as if complete). Options: add a note such as "_answer cut at reply limit_" when the provider reports `finish_reason: length`, and/or raise `maxOutputTokens` (which shrinks the history budget).
 
 ## Pending
 - "Special system prompts" idea (student to describe); currently one system prompt in `models.json`.

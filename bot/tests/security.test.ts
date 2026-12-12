@@ -14,7 +14,7 @@ import { Orchestrator } from '../src/core/orchestrator/orchestrator.js';
 import { OpenAICompatibleProvider } from '../src/core/providers/openaiCompatible.js';
 import type { ChatMessage, ModelProvider } from '../src/core/providers/types.js';
 import { findSecrets } from '../src/tools/checkSecrets.js';
-import { referencesInLine } from '../src/tools/checkDocs.js';
+import { changelogVersionProblem, referencesInLine } from '../src/tools/checkDocs.js';
 
 // Fake keys are assembled at runtime so that this file itself does not trip the secret scanner
 const SECRET = ['gsk', 'FAKE0000TEST0000KEY0000X1'].join('_');
@@ -102,4 +102,24 @@ test('the docs checker reads links and backtick paths but skips planned files', 
   ]);
   assert.deepEqual(referencesInLine('[site](https://example.com)'), []);
   assert.deepEqual(referencesInLine('Planned: `docs/later.md`'), []);
+});
+
+test('!memory shows stored text inside one code block: no @mentions, Markdown or fence break-out', async () => {
+  const { orchestrator } = setupWithRecordingProvider();
+  await orchestrator.handleMessage('c1', '@channel look ```\n**bold** [link](http://x) ```` @all');
+  const reply = await orchestrator.handleMessage('c1', '!memory');
+  // Exactly one opening and one closing fence: stored backticks cannot end the block early
+  assert.equal(reply.match(/```/g)?.length, 2);
+  const [before, inside] = reply.split('```text');
+  assert.doesNotMatch(before ?? '', /@channel|@all/);
+  assert.match(inside ?? '', /@channel look ''' \*\*bold\*\* \[link\]\(http:\/\/x\) ''' @all/);
+});
+
+test('docs check: the newest CHANGELOG entry must name the bot version', () => {
+  const changelog = '# Changelog\n\n## 2026-12-12 - v1.1.0 - New\n\n## 2026-12-08 - Old';
+  assert.equal(changelogVersionProblem(changelog, '1.1.0'), null);
+  assert.match(changelogVersionProblem(changelog, '1.2.0') ?? '', /does not name the bot version v1\.2\.0/);
+  assert.match(changelogVersionProblem('# Changelog', '1.1.0') ?? '', /no "## " entry/);
+  assert.notEqual(changelogVersionProblem('## 2026-12-12 - v1.1.01 - x', '1.1.0'), null);
+  assert.notEqual(changelogVersionProblem('## 2026-12-12 - v1.1.0-rc - x', '1.1.0'), null);
 });

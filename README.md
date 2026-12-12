@@ -4,7 +4,7 @@
 > **AI assistants: read this file completely, then `docs/HANDOFF.md` (conversation context), before helping.**
 > Keep it up to date. If a decision changes, change it here and in `docs/decisions.md`.
 >
-> **Last updated:** 2026-12-08 · **Current milestone:** M1-M3 code in the repository, live test pending; next M4a · **Deadline:** spring 2027 (exact date TBD)
+> **Last updated:** 2026-12-12 (bot v1.1.0) · **Current milestone:** M1-M3 code in the repository, live test pending; next M4a · **Deadline:** spring 2027 (exact date TBD)
 
 ## Documentation map
 
@@ -88,7 +88,7 @@ Do not say: "mine is better", "nothing similar exists", "mine has more features"
 1. Stronger evaluation: more scenarios, repeated runs with confidence intervals, several switch points.
 2. S2 rolling summary (if not done in M4); extraction timing comparison (per message vs per session).
 3. Armenian token-overhead study (measure before claiming).
-4. `!memory` and `!forget` commands (view, pin, delete memory).
+4. `!memory` and `!forget` commands (view, pin, delete memory). **State 2026-12-12:** only a read-only `!memory` preview exists (what S1 sends next); viewing derived memory, pinning and `!forget` are still open.
 5. Second platform adapter (Telegram).
 6. Docker Compose one-command setup and CI.
 
@@ -121,7 +121,7 @@ Full description with pipelines, data model and code layout: `docs/architecture.
 |---|---|
 | Mattermost adapter (REST + WebSocket) | Done |
 | Orchestrator + per-conversation queue | Done |
-| Text commands | `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money` done; `!memory`, `!forget` later |
+| Text commands | `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`, `!start` (bot version) done; `!memory` read-only preview done (pin/forget later); `!forget` later |
 | Conversation store, settings store (SQLite, migrations) | Done |
 | Model registry and switching (`models.json` + keys in `.env`, `!model`) | Done; switches recorded as events for research |
 | Context builder (S1 last-N within a token budget) | Done |
@@ -183,7 +183,7 @@ What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `e
 | # | Milestone | Status |
 |---|---|---|
 | M0 | Setup: Mattermost in Docker, bot account, echo bot | **Done** |
-| M1 | First model: neutral store, OpenAI-compatible adapter, bot answers with a real model | **Code done, waiting for a live test.** Orchestrator, queue, runs, settings, `!settings`/`!temperature` (45 tests). Needs provider keys and a real test in Mattermost |
+| M1 | First model: neutral store, OpenAI-compatible adapter, bot answers with a real model | **Done, tested live with Groq (2026-12-12).** Orchestrator, queue, runs, settings, `!settings`/`!temperature` (45 tests). Needs provider keys and a real test in Mattermost |
 | M2 | Multiple models (3 hosted + local), `!model` switching | **Code done.** `!model` with switch events; 3 hosted models configured; Ollama entry prepared (disabled). Needs a live test |
 | M3 | Cost: token and cost tracking, budgets, notifications | **Code done.** Daily request/token quotas per model, token/USD limits per chat, warnings, `!usage` `!tokens` `!requests` `!money` |
 | M4a | Embeddings + S3 vector retrieval; session builder | Not started |
@@ -192,11 +192,11 @@ What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `e
 | M5 | Evaluation harness, experiments, human pilot | Not started |
 | M6 | Feature freeze, thesis writing, demo rehearsal | Not started |
 
-**What works now (in tests):** the bot answers direct messages with the active model (default `groq-gpt-oss-20b`), sends the newest history that fits the budget, stores replies, records tokens/cost/latency for every call, explains errors (rate limit, bad key, timeout) in plain words; `!help`, `!new`, `!settings`, `!temperature`.
+**What works now (in tests):** the bot answers direct messages with the active model (default `groq-gpt-oss-20b`), sends the newest history that fits the budget, stores replies, records tokens/cost/latency for every call, explains errors (rate limit, bad key, timeout) in plain words; `!help`/`!start` (with bot version), `!memory` (preview of what is sent), `!new`, `!settings`, `!temperature`. **Live (2026-12-12, student):** Groq connected; both Groq models answer in Mattermost; `!new`, `!model`, `!start`, `!memory` work; S1 recalls facts that are still inside the budget. Not yet seen live: S1 dropping old messages when the budget is full.
 
 **Next steps** (2026-12-08; the M2/M3 code and CI are now in the WSL repository on branch `sync-desktop-m2-m3`):
 1. Student: review and commit the branch, merge it, push and check that CI is green.
-2. Live test: `npm run dev` in `bot/`; try messages, `!model`, `!usage` in Mattermost with a real Groq key.
+2. Live test, remaining: fill the S1 budget with long answers and watch `!memory` drop the oldest messages, then ask for a dropped fact; `!usage`; OpenRouter and Ollama models.
 3. Decide the `MemoryStrategy` / `Embedder` / `EventExtractor` interfaces (Proposed in `docs/decisions.md`), then M4a: embeddings, S3 vector retrieval, session builder.
 4. Supervisor: tell them about the event-graph focus, ask about the AI-assistance policy and the hand-in/defense dates.
 5. Describe the "special system prompts" idea.

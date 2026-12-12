@@ -3,6 +3,8 @@
 // out of date when files are moved or renamed. Looks at Markdown links "[text](path)" and at
 // file paths written in backticks such as `docs/glossary.md` or `bot/src/index.ts`.
 // A line that contains the word "planned" or "(proposed)" is skipped (it names future files).
+// Also checks that the newest CHANGELOG entry names the bot version from bot/package.json,
+// so every version bump is logged (and every logged change bumps the version).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +34,23 @@ export function referencesInLine(line: string): { path: string; relativeToFile: 
   return found;
 }
 
+// The newest entry is the first "## " heading; it must contain "v<version>", e.g. "## 2026-12-12 - v1.1.0 - ..."
+export function changelogVersionProblem(changelog: string, version: string): string | null {
+  const newest = changelog.split('\n').find((line) => line.startsWith('## '));
+  if (!newest) return 'CHANGELOG.md has no "## " entry';
+  // Whole version only: v1.1.0 must not match v1.1.01 or v1.1.0-rc
+  const pattern = new RegExp(`\\bv${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`);
+  if (!pattern.test(newest)) {
+    return `the newest CHANGELOG.md entry does not name the bot version v${version} (bot/package.json): "${newest}"`;
+  }
+  return null;
+}
+
 function main(): void {
   const problems: string[] = [];
+  const version = (JSON.parse(readFileSync(join(REPO_ROOT, 'bot', 'package.json'), 'utf8')) as { version: string }).version;
+  const versionProblem = changelogVersionProblem(readFileSync(join(REPO_ROOT, 'CHANGELOG.md'), 'utf8'), version);
+  if (versionProblem) problems.push(versionProblem);
   for (const file of markdownFiles(REPO_ROOT)) {
     readFileSync(file, 'utf8')
       .split('\n')
@@ -48,10 +65,10 @@ function main(): void {
       });
   }
   if (problems.length > 0) {
-    console.error(`Documentation points to ${problems.length} missing file(s):\n${problems.join('\n')}`);
+    console.error(`Documentation check found ${problems.length} problem(s):\n${problems.join('\n')}`);
     process.exit(1);
   }
-  console.log('Documentation references OK');
+  console.log(`Documentation references OK; CHANGELOG names v${version}`);
 }
 
 // Only run when started as a command (not when a test imports referencesInLine)

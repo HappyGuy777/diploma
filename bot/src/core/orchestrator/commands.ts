@@ -11,7 +11,8 @@ export type CommandName =
   | 'usage'
   | 'tokens'
   | 'requests'
-  | 'money';
+  | 'money'
+  | 'memory';
 
 export interface ParsedCommand {
   name: CommandName | 'unknown';
@@ -30,11 +31,13 @@ const KNOWN_COMMANDS: readonly CommandName[] = [
   'tokens',
   'requests',
   'money',
+  'memory',
 ];
 
 // Other words that mean the same command
 const ALIASES: Record<string, CommandName> = {
   help: 'commands',
+  start: 'commands',
   models: 'model',
   cost: 'money',
 };
@@ -58,9 +61,10 @@ export function parseCommand(text: string): ParsedCommand | null {
 
 export const COMMANDS_TEXT = [
   '**Commands**',
-  '- `!commands` (or `!help`) - show this list',
+  '- `!commands` (or `!help`, `!start`) - bot version and this list',
   '- `!new` - start a new conversation; the old messages are archived or deleted (see `!deletemode`)',
   '- `!deletemode` - show what `!new` does; `!deletemode keep` archives old messages (kept for research, never sent to the model), `!deletemode delete` deletes them',
+  '- `!memory` - read-only preview: which stored messages the next answer would receive (memory strategy, tokens, what no longer fits)',
   '- `!settings` - current model, temperature, memory strategy, system prompt',
   '- `!temperature` - show it; `!temperature 0.3` sets it (0 to 2); `!temperature default` resets it',
   '- `!model` - list models; `!model <name>` switches this chat to another model; `!model default` resets',

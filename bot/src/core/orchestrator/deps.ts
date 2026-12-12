@@ -19,6 +19,7 @@ export interface OrchestratorDeps {
   defaultTemperature: number;
   defaultDeleteMode: DeleteMode;
   limits: ConversationLimits;
+  botVersion?: string; // shown by !start / !help (from bot/package.json)
   clock?: () => Date; // current date and time (daily limits), replaceable in tests
   timer?: () => number; // milliseconds for measuring latency, replaceable in tests
 }

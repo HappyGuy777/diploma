@@ -97,6 +97,8 @@ Open a direct message with the bot in Mattermost.
 |---|---|
 | any text | The bot answers with the active model |
 | `!commands` (or `!help`) | List of commands |
+| `!start` | Bot version and the list of commands (same as `!help` / `!commands`) |
+| `!memory` | Read-only preview of the memory: which stored messages the next answer would receive, tokens used of the budget, how many old messages no longer fit, how many are archived |
 | `!settings` | Model, temperature, memory strategy, system prompt |
 | `!temperature` / `!temperature 0.3` / `!temperature default` | Show / set (0 to 2) / reset the temperature for this chat |
 | `!model` / `!model groq-qwen3.8-27b` / `!model default` | List models / switch this chat to another model (history is kept) / back to the default |

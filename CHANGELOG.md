@@ -1,6 +1,35 @@
 # Changelog
 
 All changes to the project, newest first. Each entry: what changed, why, and which files.
+From v1.1.0 on, every entry heading names the bot version (`"version"` in `bot/package.json`), which `!start` / `!help` show; `npm run check:docs` fails if the newest entry and `bot/package.json` disagree. New feature: raise the middle number (1.1.0 -> 1.2.0); fix only: raise the last number (1.1.0 -> 1.1.1).
+
+## 2026-12-12 - v1.1.0 - `!start` with the bot version, read-only `!memory` preview, version log
+
+**Why:** in the first live test the bot repeated the user's messages. The cause was old echo-bot replies still in the history, which S1 (last-N) kept sending to the model; a way to see what the bot actually sends would have shown this at once. The student also asked for `!start` (alias of `!help`) showing the bot version, and for every change to be logged with a version.
+
+**Added**
+- `!memory` - read-only preview of what the active memory strategy (S1, `last-n`) sends with the next message: the selected stored messages (numbered, shortened to 200 characters without cutting an emoji, newest 40 shown), estimated tokens against the budget, how many older messages no longer fit, and how many are archived. Stored text is shown inside a code block, so `@channel` or Markdown in old messages has no effect - `bot/src/core/orchestrator/memory.ts`, `commands.ts`, `commandHandlers.ts`.
+- `!start` - alias of `!commands` / `!help`; the list now starts with `Bot version X.Y.Z`. The version is read from `bot/package.json` in `bot/src/index.ts` and passed in as `botVersion` (the core does not read files).
+- Version check in `npm run check:docs`: the newest CHANGELOG heading must contain `v<version>` - `bot/src/tools/checkDocs.ts`.
+- 8 tests (`orchestrator.test.ts`: `!start`, `!memory` empty / listing / dropped messages match the real call / archived / long messages / no model; `security.test.ts`: no mention or fence break-out, version check). Total 112.
+
+**Changed**
+- The orchestrator builds the context through `buildMemoryContext()` (new, in `memory.ts`), the same function `!memory` uses, so the preview shows the same selection (only the user's next message, which also needs room, is not in it yet). Behaviour unchanged.
+- Bot version 1.0.0 -> 1.1.0 (`bot/package.json`, `bot/package-lock.json`).
+- `CLAUDE.md` rule 9: bump the version with every CHANGELOG entry.
+
+**Scope note:** `!memory` here is only a read-only preview. Viewing derived memory (events, summaries), pinning and `!forget` are still a stretch goal (README section 3) and come after S3-S5 exist.
+
+**Verified:** `npm run check` (typecheck, 112 tests, docs and secret checks).
+
+**Verified live by the student (2026-12-12, Mattermost + Groq):** `!start` and `!memory`; `!new` archived the 14 old messages (echo replies no longer sent); `!model` switch to `groq-qwen3.8-27b` recorded; S1 answered fact questions correctly from the history (ages given 2 to 20 messages earlier, first and 4th user message, "I don't know" for a fact never given). No message had to be dropped yet (largest prompt about 3475 of 4976 tokens), so dropping old messages is still only tested with fakes. Token estimate vs Groq's count in these runs: 3475 vs 3515, 3055 vs 3060, 103 vs 123 (English only; the gap is larger for short prompts).
+
+**Not verified:** dropping messages when the budget is full, in a live chat; the version reading in `index.ts` has no automated test (it runs only at bot start).
+
+**Security checklist:** no new data stored or sent to a provider; `!memory` shows only this conversation's own active messages back into the same chat (archived messages are counted, not shown); stored text cannot trigger mentions or break out of the code block (test). No new secrets, dependencies or tools.
+
+**What the student must do:** restart the bot (`npm run dev` restarts on file changes by itself); in Mattermost try `!start`, then `!memory` before and after `!new`; review the diff and commit.
+
 
 ## 2026-12-08 - Repository brought up to date (M2/M3 code, CI, docs)
 
