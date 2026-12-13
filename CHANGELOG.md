@@ -3,6 +3,61 @@
 All changes to the project, newest first. Each entry: what changed, why, and which files.
 From v1.1.0 on, every entry heading names the bot version (`"version"` in `bot/package.json`), which `!start` / `!help` show; `npm run check:docs` fails if the newest entry and `bot/package.json` disagree. New feature: raise the middle number (1.1.0 -> 1.2.0); fix only: raise the last number (1.1.0 -> 1.1.1).
 
+## 2026-12-13 - v1.3.0 - `!strategy` command, S0 (no memory), memory settings in models.json
+
+**Why:** M4a decision (2026-12-13): each chat can choose its memory strategy, for live demos and so the evaluation harness can set it per run. S0 (no memory) is the lower baseline of the study and gives `!strategy` a second choice until S3 exists.
+
+**Added**
+- `!strategy` (alias `!strategies`): lists strategies (active, default, description); `!strategy <id or S-number>` switches this chat, `!strategy default` resets. A switch is recorded as a `strategy_change` event with the message count - `commands.ts`, `commandHandlers.ts`, `events.ts`.
+- S0 `none` - `bot/src/core/memory/none.ts`; strategy list and lookup - `bot/src/core/memory/registry.ts`.
+- Migration 6: `conversation_settings.strategy_id` (NULL = default) - `sqlite.ts`, `settings.ts`.
+- Optional `memory` block in `models.json`: `defaultStrategy`, `recentWindow` (validated) - `modelsConfig.ts`, `models.json`.
+- 10 tests (orchestrator: list, switch by id/S-number with events and run records, S0 sends only the recency window, unknown names shown safely, fallback for a removed strategy with the run's strategy, `!memory` previews exactly the S0 window, `!strategy default` reply, S0 always sends the question; models: memory block validation; packer: window 0). Total 134.
+
+**Changed**
+- The strategy is resolved per chat (`resolveStrategy` in `deps.ts`); the answer, the run record and `!memory` use the same one. The recency window comes from `models.json` (was a constant).
+- `!settings` shows the strategy as `` `last-n` (S1) (default) `` (and says so when a saved strategy no longer exists).
+- Test fixtures: settings objects have `strategyId`; the version-4 upgrade test now builds a complete version-4 schema (it lacked `conversation_settings`, which migration 6 changes).
+- Version 1.2.1 -> 1.3.0. Docs: setup guide, developer guide, architecture, decisions, security, README.
+
+**Fixed (independent review):**
+- `recentWindow: 0` took the whole history as the window (`slice(-0)` is `slice(0)`), so S0 would silently behave like S1 while runs said `none`. The packer now treats 0 as "no window" (regression test).
+- With a window of 0, S0 would send no user message at all. `recentWindow` must now be 1-50 in `models.json`, and the core never uses less than 1 (regression test).
+- `!settings` says when a saved strategy no longer exists; `!strategy default` says the chat now follows the default even when the strategy stays the same.
+- Stronger tests (see above); stale rows in `docs/developer-guide.md`.
+
+**Verified:** `npm run check` (typecheck, 134 tests, docs and secret checks); independent review (review agent) of the whole change.
+
+**Verified live by the student (2026-12-13, Mattermost + Groq `groq-gpt-oss-20b`):** after `!new`, under S0 the fact message ("var v = 500") fell out of the 4-message window and the model said it did not know `v` (no invented value); after `!strategy s1` all 9 messages were sent and it answered 500. The database showed the runs recorded `none` / `last-n` as used, `strategy_change` events at messages 0 and 8, and the author on every user message. An engineering test, not research data.
+
+**Not verified:** whether `@channel` inside inline code in a bot post is ignored (not visible in the database).
+
+**Observed:** for short prompts the token estimate is about 60-75 tokens below Groq's count (e.g. 97 vs 171), likely a fixed per-request overhead; to calibrate before M5 (see `docs/decisions.md`).
+
+**Security checklist:** new user input: the `!strategy` argument; only known names are accepted, unknown ones are echoed inside a code span with backticks replaced and cut to 40 characters (test). New stored data: the chosen strategy per chat. No new secrets or dependencies.
+
+## 2026-12-13 - v1.2.1 - `MemoryStrategy` interface and shared packer (S1 moved behind it, no behaviour change)
+
+**Why:** M4a decision (2026-12-13): strategies only select memory items; one shared packer builds every prompt, so packing is never a hidden difference between strategies in the experiments. S3-S5 plug in here.
+
+**Added**
+- `bot/src/core/memory/types.ts`: `MemoryStrategy` (`id`, `label`, async `select()`), `MemoryItem` (message, source message ids, reason).
+- `bot/src/core/memory/lastN.ts`: S1 as a strategy (every message, newest first).
+- `bot/src/core/memory/packer.ts`: `packContext()`: system prompt, recency window (4), then the strategy's items, until the next one does not fit; no duplicates; chronological order; returns which items were included.
+- 6 tests (`memoryPacker.test.ts`). Total 124.
+
+**Changed**
+- `buildMemoryContext()` and `!memory` use the strategy + packer and are async; `CommandHandlers.run` is async. The run's `strategy` comes from `ACTIVE_STRATEGY.id`; `MEMORY_STRATEGY` in `deps.ts` removed.
+- `buildContext()` (`core/context/builder.ts`) is now a thin wrapper over the packer; its old tests pass unchanged.
+- `!memory` numbers messages by their position in the history (prepares for S3, where sent messages are not one unbroken run). Output unchanged for S1.
+- Version 1.2.0 -> 1.2.1 (internal change, nothing new for users). Docs: developer guide, architecture, decisions, README.
+
+**Verified:** `npm run check`: all 118 earlier tests pass unchanged (S1 behaves as before) plus 6 new ones.
+
+**Not verified:** live in Mattermost (expected: answers and `!memory` look exactly as before).
+
+**Security checklist:** no new data, inputs, secrets or dependencies.
+
 ## 2026-12-13 - v1.2.0 - Message authors stored (start of M4a)
 
 **Why:** the event-entity graph (S4, decided 2026-12-13) needs `said_by`: who wrote the message a fact came from. Until now the core stored only the role (`user` / `assistant`), not which user. The student approved adding the author now, so data collected from here on already carries it.

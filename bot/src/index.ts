@@ -42,6 +42,7 @@ const orchestrator = new Orchestrator({
   defaultTemperature: modelsConfig.defaultTemperature,
   defaultDeleteMode: modelsConfig.defaultDeleteMode,
   limits: modelsConfig.limits,
+  memory: modelsConfig.memory,
   botVersion: readBotVersion(),
 });
 

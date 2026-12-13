@@ -34,6 +34,7 @@
 | Prompt injection cannot become system instructions | User text is always sent with the `user` role; only the configured system prompt has the `system` role | `security.test.ts` (roles) |
 | Prompt injection has limited impact | The bot has **no tools**: it cannot run commands, read files, call APIs or change settings on the model's request. Commands only come from the user's own `!` messages. Worst case: a misleading answer in that user's own chat | Design (no tool runtime exists) |
 | Stored text cannot act when shown again | `!memory` shows only this conversation's active messages, inside one code block (backtick runs replaced), so old `@channel` mentions or Markdown have no effect; archived messages are counted, never shown | `security.test.ts` (memory preview) |
+| User text echoed by commands cannot act | An unknown `!strategy` name is shown back inside a code span with backticks replaced and cut to 40 characters, so `@channel` or Markdown in it has no effect | `orchestrator.test.ts` (unknown strategy) |
 | No SQL injection | Every query uses prepared statements with parameters | `security.test.ts` (hostile ids and text) |
 | Abuse and cost control | Per-model daily request/token quotas, per-chat daily token and USD limits, warnings at 80% | `limits.test.ts`, `orchestrator.test.ts` |
 | Only intended messages are processed | DMs only; bot's own posts, system posts and empty posts ignored | `e2e.test.ts` |

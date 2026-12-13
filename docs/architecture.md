@@ -34,11 +34,11 @@ Two external systems (Mattermost, model providers) are connected through **adapt
 | Component | Responsibility | Must not | Status |
 |---|---|---|---|
 | Platform adapter (Mattermost) | WebSocket events, filter (own posts, DMs only, empty), map channel to conversation id, post replies | Contain AI or memory logic | Done |
-| Text commands (core, `orchestrator/commands.ts`, `commandHandlers.ts`) | `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`; later `!memory`, `!forget` | Bypass the orchestrator | Done |
+| Text commands (core, `orchestrator/commands.ts`, `commandHandlers.ts`) | `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!strategy`, `!usage`, `!tokens`, `!requests`, `!money`, `!memory`; later `!forget` | Bypass the orchestrator | Done |
 | Orchestrator (`core/orchestrator/`) | Run the pipeline steps in order; one entry point used by both Mattermost and the eval harness; per-conversation queue | Know Mattermost or provider formats | Done |
 | Conversation store | Save and load neutral messages | Change stored messages | Done, 5 tests |
 | Model registry / router (`core/models/registry.ts`) | Usable models from `models.json` + keys; active model per conversation (settings); switches recorded as events | Hard-code model names or prices | Done |
-| Memory strategies | Choose context items for a question (S1-S5) | Call a provider directly (use injected interfaces) | S1 done (inside context builder) |
+| Memory strategies | Choose context items for a question (S1-S5) | Call a provider directly (use injected interfaces) | `MemoryStrategy` interface + shared packer done (`core/memory/`); S1 done |
 | Memory indexer | Build derived indexes after messages arrive: sessions, embeddings, events and edges | Block the reply to the user | Not started |
 | Context builder | Pack system prompt + selected items + recency window into the token budget | Exceed the budget | Done for S1, 7 tests |
 | Token counter | Estimate tokens before sending | Be trusted without calibration | Placeholder heuristic |
@@ -129,8 +129,8 @@ question
 |---|---|---|
 | `messages` | id, conversation_id, role, content, model_id, created_at, archived_at, author_ref, author_name (set by `!new` in keep mode; archived messages are never sent to a model) | Exists (archived_at since migration 4; author_ref, author_name since migration 5, for `said_by` in S4; NULL for older rows) |
 | `conversations` | id, platform_ref, active_model, strategy, started_at, closed_at | Not needed for now: `!new` archives with `messages.archived_at` instead |
-| `conversation_settings` | conversation_id, model_id, temperature, delete_mode (`keep`/`delete`), updated_at | Exists (M1, delete_mode since migration 4) |
-| `conversation_events` | id, conversation_id, type (`model_switch`/`temperature_change`/`conversation_reset`), details (JSON), message_count, created_at | Exists (M2) |
+| `conversation_settings` | conversation_id, model_id, temperature, delete_mode (`keep`/`delete`), strategy_id, updated_at | Exists (M1, delete_mode since migration 4, strategy_id since migration 6) |
+| `conversation_events` | id, conversation_id, type (`model_switch`/`temperature_change`/`conversation_reset`/`strategy_change`), details (JSON), message_count, created_at | Exists (M2) |
 | `runs` | id, conversation_id, kind (`answer`/`index`), model_id, provider_model, strategy, temperature, est_input_tokens, input_tokens, output_tokens, cost_usd, latency_ms, status, error, prompt_chars, prompt_non_ascii_share, context_messages, dropped_messages, created_at | Exists (M1, extended M2) |
 | `sessions` | id, conversation_id, first_message_id, last_message_id, started_at, ended_at, text, summary | Planned (S5) |
 | `events` | id, conversation_id, type, text, entity_id, attribute, value, valid_from, valid_to (empty = current), created_at | Planned (S4) |

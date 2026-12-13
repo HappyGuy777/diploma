@@ -1,33 +1,41 @@
-import { buildContext, ContextTooLargeError, type BuiltContext } from '../context/builder.js';
 import type { Message } from '../conversation/types.js';
+import { ContextTooLargeError, packContext, type PackedContext } from '../memory/packer.js';
+import type { MemoryStrategy } from '../memory/types.js';
 import type { AvailableModel } from '../models/registry.js';
-import { MEMORY_STRATEGY, resolveActiveModel, type OrchestratorDeps } from './deps.js';
+import { memoryConfig, resolveActiveModel, resolveStrategy, type OrchestratorDeps } from './deps.js';
 
-// What the active memory strategy selects from the stored history for one model call.
+// What the active memory strategy selects from the stored history for one model call:
+// the strategy picks items, the shared packer fits them into the budget.
 // Used both for real answers (orchestrator) and for the read-only `!memory` preview,
 // so the preview always shows exactly what would be sent.
-export function buildMemoryContext(deps: OrchestratorDeps, history: Message[], model: AvailableModel): BuiltContext {
-  // Strategy "last-n" (S1): newest messages that fit, keeping room for the reply
-  return buildContext(history, {
+export async function buildMemoryContext(
+  deps: OrchestratorDeps,
+  strategy: MemoryStrategy,
+  history: Message[],
+  model: AvailableModel,
+  question?: string,
+): Promise<PackedContext> {
+  const items = await strategy.select(question === undefined ? { history } : { history, question });
+  return packContext(history, items, {
     contextWindowTokens: model.config.contextTokens,
     replyReserveTokens: model.config.maxOutputTokens,
     counter: deps.tokenCounter,
     systemPrompt: deps.systemPrompt,
+    // Never below 1: the newest message (the user's question) must always be sent, even with S0.
+    // models.json is already checked; this also covers callers that build the config in code (eval harness).
+    recentWindow: Math.max(1, memoryConfig(deps).recentWindow),
   });
 }
-
-// Short names used in the thesis (docs/memory-strategies.md)
-const STRATEGY_LABELS: Record<string, string> = { 'last-n': 'S1' };
 
 const MAX_SHOWN_MESSAGES = 40; // keeps the reply well below Mattermost's post size limit
 const MAX_SHOWN_CHARS = 200; // per message
 
 // Text for `!memory`: which stored messages the next model call would receive. Read-only.
-export function memoryPreviewText(deps: OrchestratorDeps, conversationId: string): string {
+export async function memoryPreviewText(deps: OrchestratorDeps, conversationId: string): Promise<string> {
   const history = deps.conversations.getMessages(conversationId);
   const archived = deps.conversations.countArchived(conversationId);
-  const label = STRATEGY_LABELS[MEMORY_STRATEGY];
-  const strategy = `\`${MEMORY_STRATEGY}\`${label ? ` (${label})` : ''}`;
+  const activeStrategy = resolveStrategy(deps, conversationId);
+  const strategy = `\`${activeStrategy.id}\` (${activeStrategy.label})`;
   const archivedNote =
     archived > 0 ? `\n${archived} archived message(s) from before \`!new\` are stored but never sent to the model.` : '';
 
@@ -41,9 +49,9 @@ export function memoryPreviewText(deps: OrchestratorDeps, conversationId: string
     return `${header}\nMemory is empty: the next message is sent with only the system prompt (see \`!settings\`).${archivedNote}`;
   }
 
-  let context: BuiltContext;
+  let context: PackedContext;
   try {
-    context = buildMemoryContext(deps, history, model);
+    context = await buildMemoryContext(deps, activeStrategy, history, model);
   } catch (err) {
     if (err instanceof ContextTooLargeError) {
       return `${header}\nNothing fits into the context window of this model: ${err.message}.${archivedNote}`;
@@ -51,15 +59,17 @@ export function memoryPreviewText(deps: OrchestratorDeps, conversationId: string
     throw err;
   }
 
-  // The history messages that were selected are the newest ones, in order (see buildContext)
-  const sentCount = history.length - context.droppedCount;
-  const sent = history.slice(context.droppedCount);
+  // The stored messages that were selected, in chronological order, numbered by their position in the
+  // history (for S1 an unbroken run of the newest; for S3 later, scattered older messages too)
+  const sentIds = new Set(context.included.map((item) => item.message.id));
+  const numbered = history.map((message, index) => ({ message, number: index + 1 }));
+  const sent = numbered.filter(({ message }) => sentIds.has(message.id));
+  const sentCount = sent.length;
   const budget = model.config.contextTokens - model.config.maxOutputTokens;
   const shown = sent.slice(-MAX_SHOWN_MESSAGES);
   const hiddenCount = sent.length - shown.length;
 
-  const lines = shown.map((message, index) => {
-    const number = context.droppedCount + hiddenCount + index + 1;
+  const lines = shown.map(({ message, number }) => {
     const who = message.role === 'assistant' && message.modelId ? `assistant (${message.modelId})` : message.role;
     return `[${number}] ${who}: ${previewOf(message.content)}`;
   });

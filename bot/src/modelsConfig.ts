@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import type { ModelConfig, ModelsConfig, ProviderConfig } from './core/models/registry.js';
 import type { ConversationLimits } from './core/usage/limits.js';
+import { DEFAULT_MEMORY_CONFIG, STRATEGY_IDS, type MemoryConfig } from './core/memory/registry.js';
 
 // ---------- models.json loading with clear error messages ----------
 
@@ -30,6 +31,23 @@ function readNumber(obj: Json, key: string, where: string, min = 0): number {
 function readOptionalLimit(obj: Json, key: string, where: string): number | null {
   if (obj[key] === undefined || obj[key] === null) return null;
   return readNumber(obj, key, where, 1);
+}
+
+// Optional "memory" block; missing keys use the built-in defaults (last-n, 4 recent messages)
+function parseMemory(raw: unknown): MemoryConfig {
+  if (raw === undefined) return { ...DEFAULT_MEMORY_CONFIG };
+  const where = 'models.json "memory"';
+  if (!isObject(raw)) throw new Error(`${where} must be an object`);
+  const defaultStrategy = raw['defaultStrategy'] === undefined ? DEFAULT_MEMORY_CONFIG.defaultStrategy : readString(raw, 'defaultStrategy', where);
+  if (!STRATEGY_IDS.includes(defaultStrategy)) {
+    throw new Error(`${where}: "defaultStrategy" must be one of ${STRATEGY_IDS.join(', ')}`);
+  }
+  const recentWindow = raw['recentWindow'] === undefined ? DEFAULT_MEMORY_CONFIG.recentWindow : readNumber(raw, 'recentWindow', where);
+  // At least 1: the newest message is the user's question, and it must always be sent
+  if (!Number.isInteger(recentWindow) || recentWindow < 1 || recentWindow > 50) {
+    throw new Error(`${where}: "recentWindow" must be a whole number from 1 to 50`);
+  }
+  return { defaultStrategy, recentWindow };
 }
 
 function parseLimits(raw: unknown): ConversationLimits {
@@ -123,6 +141,7 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
     defaultDeleteMode: rawDeleteMode,
     systemPrompt: readString(raw, 'systemPrompt', where),
     limits: parseLimits(raw['limits']),
+    memory: parseMemory(raw['memory']),
     providers,
     models,
   };

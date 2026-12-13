@@ -1,11 +1,11 @@
-import { ContextTooLargeError, type BuiltContext } from '../context/builder.js';
+import { ContextTooLargeError, type PackedContext } from '../memory/packer.js';
 import type { AvailableModel } from '../models/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { checkLimits, startOfUtcDay, type LimitCheckResult } from '../usage/limits.js';
 import { computeCost, nonAsciiShare } from '../usage/runs.js';
 import { CommandHandlers } from './commandHandlers.js';
 import { parseCommand } from './commands.js';
-import { MEMORY_STRATEGY, resolveActiveModel, resolveTemperature, type OrchestratorDeps } from './deps.js';
+import { resolveActiveModel, resolveStrategy, resolveTemperature, type OrchestratorDeps } from './deps.js';
 import type { MessageAuthor } from '../conversation/types.js';
 import { buildMemoryContext } from './memory.js';
 import { KeyedQueue } from './queue.js';
@@ -61,9 +61,10 @@ export class Orchestrator {
     }
 
     // The memory strategy picks what is sent (the same function backs the `!memory` preview)
-    let context: BuiltContext;
+    const strategy = resolveStrategy(this.deps, conversationId);
+    let context: PackedContext;
     try {
-      context = buildMemoryContext(this.deps, conversations.getMessages(conversationId), activeModel);
+      context = await buildMemoryContext(this.deps, strategy, conversations.getMessages(conversationId), activeModel, userText);
     } catch (err) {
       if (err instanceof ContextTooLargeError) {
         return 'Your message is too long for the current model. Please shorten it or start over with `!new`.';
@@ -78,7 +79,7 @@ export class Orchestrator {
       kind: 'answer' as const,
       modelId: modelConfig.id,
       providerModel: modelConfig.model,
-      strategy: MEMORY_STRATEGY,
+      strategy: strategy.id,
       temperature,
       estInputTokens: context.estimatedTokens,
       promptChars: promptText.length,

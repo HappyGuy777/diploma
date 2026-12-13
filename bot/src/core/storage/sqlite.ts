@@ -77,6 +77,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE messages ADD COLUMN author_ref TEXT;
   ALTER TABLE messages ADD COLUMN author_name TEXT;
   `,
+  // 6: memory strategy chosen per chat with !strategy (NULL = the default from models.json).
+  //    No CHECK on the values: strategies are added over time; the code validates the name.
+  `
+  ALTER TABLE conversation_settings ADD COLUMN strategy_id TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

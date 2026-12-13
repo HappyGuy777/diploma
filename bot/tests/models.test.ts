@@ -96,3 +96,16 @@ test('defaultDeleteMode is optional ("keep") and must be keep or delete', () => 
   assert.equal(parseModelsConfig({ ...validConfig(), defaultDeleteMode: 'delete' }).defaultDeleteMode, 'delete');
   assert.throws(() => parseModelsConfig({ ...validConfig(), defaultDeleteMode: 'archive' }), /defaultDeleteMode/);
 });
+
+test('the memory block is optional, and defaultStrategy and recentWindow are checked', () => {
+  assert.deepEqual(parseModelsConfig(validConfig()).memory, { defaultStrategy: 'last-n', recentWindow: 4 });
+  assert.deepEqual(parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'none', recentWindow: 2 } }).memory, {
+    defaultStrategy: 'none',
+    recentWindow: 2,
+  });
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'vector' } }), /defaultStrategy/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: 2.5 } }), /recentWindow/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: -1 } }), /recentWindow/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: 0 } }), /from 1 to 50/); // the question must fit
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: 'last-n' }), /memory/);
+});

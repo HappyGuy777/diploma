@@ -2,13 +2,16 @@ import { startOfUtcDay } from '../usage/limits.js';
 import { moneyReport, requestsReport, tokensReport, usageReport, type UsageReportInput } from '../usage/report.js';
 import { COMMANDS_TEXT, type ParsedCommand } from './commands.js';
 import {
-  MEMORY_STRATEGY,
+  availableStrategies,
+  memoryConfig,
   resolveActiveModel,
   resolveDeleteMode,
+  resolveStrategy,
   resolveTemperature,
   type OrchestratorDeps,
 } from './deps.js';
 import { memoryPreviewText } from './memory.js';
+import { findStrategy } from '../memory/registry.js';
 
 const MIN_TEMPERATURE = 0;
 const MAX_TEMPERATURE = 2;
@@ -17,7 +20,7 @@ const MAX_TEMPERATURE = 2;
 export class CommandHandlers {
   constructor(private deps: OrchestratorDeps) {}
 
-  run(conversationId: string, command: ParsedCommand): string {
+  async run(conversationId: string, command: ParsedCommand): Promise<string> {
     switch (command.name) {
       case 'commands':
         return `Bot version ${this.deps.botVersion ?? 'unknown'}\n\n${COMMANDS_TEXT}`;
@@ -33,6 +36,8 @@ export class CommandHandlers {
         return this.temperatureCommand(conversationId, command.argument);
       case 'model':
         return this.modelCommand(conversationId, command.argument);
+      case 'strategy':
+        return this.strategyCommand(conversationId, command.argument);
       case 'usage':
         return usageReport(this.reportInput(conversationId));
       case 'tokens':
@@ -165,6 +170,74 @@ export class CommandHandlers {
     ].join('\n');
   }
 
+  // ---------- !strategy ----------
+
+  private strategyCommand(conversationId: string, argument: string): string {
+    if (argument === '') return this.strategyList(conversationId);
+
+    const previous = resolveStrategy(this.deps, conversationId);
+    const wantsDefault = argument.toLowerCase() === 'default';
+    const requested = wantsDefault ? undefined : findStrategy(availableStrategies(this.deps), argument);
+    if (!wantsDefault && !requested) {
+      // The user's text is echoed back: no backticks (cannot break the formatting), short
+      const shown = argument.replace(/`/g, "'").slice(0, 40);
+      return `Unknown memory strategy \`${shown}\`.\n\n${this.strategyList(conversationId)}`;
+    }
+
+    // Saving null means "follow the default", like !model default
+    this.deps.settings.update(conversationId, { strategyId: requested ? requested.id : null });
+    const next = resolveStrategy(this.deps, conversationId);
+    if (next.id === previous.id) {
+      return wantsDefault
+        ? `This chat now follows the default strategy ${this.strategyName(conversationId)}.`
+        : `This chat already uses ${this.strategyName(conversationId)}.`;
+    }
+
+    // Recorded for research like a model switch: where in the conversation it happened
+    this.deps.events.add({
+      conversationId,
+      type: 'strategy_change',
+      details: { from: previous.id, to: next.id },
+      messageCount: this.messageCount(conversationId),
+    });
+    return [
+      `Memory strategy switched from \`${previous.id}\` (${previous.label}) to \`${next.id}\` (${next.label}): ${next.description}.`,
+      'The stored history is unchanged; only what is sent with your next message changes. See `!memory`.',
+    ].join('\n');
+  }
+
+  private strategyList(conversationId: string): string {
+    const active = resolveStrategy(this.deps, conversationId);
+    const defaultId = memoryConfig(this.deps).defaultStrategy;
+    const lines = availableStrategies(this.deps).map((strategy) => {
+      const markers = [strategy.id === active.id ? 'active' : '', strategy.id === defaultId ? 'default' : ''].filter(
+        (marker) => marker !== '',
+      );
+      const markerText = markers.length > 0 ? ` (${markers.join(', ')})` : '';
+      return `- \`${strategy.id}\` ${strategy.label}${markerText}: ${strategy.description}`;
+    });
+    return [
+      '**Memory strategies**',
+      ...lines,
+      `Every strategy also gets the last ${memoryConfig(this.deps).recentWindow} messages (recency window).`,
+      '',
+      'Switch with `!strategy <name>` (the id or S-number), go back with `!strategy default`.',
+    ].join('\n');
+  }
+
+  // " (default)" when the chat follows the default; also says when a saved choice no longer exists
+  private strategyDefaultNote(conversationId: string, savedId: string | null): string {
+    if (savedId === null) return ' (default)';
+    if (resolveStrategy(this.deps, conversationId).id === savedId) return '';
+    const shown = savedId.replace(/`/g, "'").slice(0, 40);
+    return ` (default; the saved strategy \`${shown}\` no longer exists)`;
+  }
+
+  private strategyName(conversationId: string): string {
+    const strategy = resolveStrategy(this.deps, conversationId);
+    return `\`${strategy.id}\` (${strategy.label})`;
+  }
+
   // ---------- !temperature ----------
 
   private temperatureCommand(conversationId: string, argument: string): string {
@@ -223,7 +296,7 @@ export class CommandHandlers {
       '**Current settings**',
       `- Model: ${modelLine}`,
       `- Temperature: ${resolveTemperature(this.deps, conversationId)}${savedSettings.temperature === null ? ' (default)' : ''}`,
-      `- Memory strategy: ${MEMORY_STRATEGY}`,
+      `- Memory strategy: ${this.strategyName(conversationId)}${this.strategyDefaultNote(conversationId, savedSettings.strategyId)}`,
       `- Context budget: ${budgetLine}`,
       `- System prompt: "${promptPreview}"`,
       `- Messages in this conversation: ${this.messageCount(conversationId)} (archived earlier: ${this.deps.conversations.countArchived(conversationId)})`,

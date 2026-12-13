@@ -49,6 +49,7 @@ interface SetupOptions {
   limits?: ConversationLimits;
   now?: Date;
   defaultDeleteMode?: 'keep' | 'delete';
+  memory?: { defaultStrategy: string; recentWindow: number };
 }
 
 // Builds an orchestrator with an in-memory database and fake models
@@ -58,6 +59,7 @@ function setup(options: SetupOptions = {}) {
     defaultTemperature: 0.7,
     defaultDeleteMode: options.defaultDeleteMode ?? 'keep',
     systemPrompt: 'You are a test assistant.',
+    memory: options.memory ?? { defaultStrategy: 'last-n', recentWindow: 4 },
     limits: options.limits ?? NO_LIMITS,
     providers: { hosted: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },
     models: options.models ?? [
@@ -90,10 +92,11 @@ function setup(options: SetupOptions = {}) {
     defaultTemperature: modelsConfig.defaultTemperature,
     defaultDeleteMode: modelsConfig.defaultDeleteMode,
     limits: modelsConfig.limits,
+    memory: modelsConfig.memory,
     botVersion: '9.9.9',
     clock,
   });
-  return { orchestrator, conversations, settings, runs, events, clockState, fake: (id: string) => fakes.get(id)! };
+  return { orchestrator, conversations, settings, runs, events, clockState, db, fake: (id: string) => fakes.get(id)! };
 }
 
 // ---------- answering ----------
@@ -295,7 +298,7 @@ test('!settings shows model, temperature, strategy and prompt', async () => {
   const text = await orchestrator.handleMessage('c1', '!settings');
   assert.match(text, /model-a/);
   assert.match(text, /Temperature: 0\.7 \(default\)/);
-  assert.match(text, /Memory strategy: last-n/);
+  assert.match(text, /Memory strategy: `last-n` \(S1\) \(default\)/);
   assert.match(text, /You are a test assistant\./);
   assert.match(text, /Messages in this conversation: 2/);
 });
@@ -510,4 +513,101 @@ test('commands from different conversations do not interfere', async () => {
   assert.match(await orchestrator.handleMessage('c1', '!settings'), /model-b/);
   assert.match(await orchestrator.handleMessage('c1', '!settings'), /Temperature: 0\.7 \(default\)/);
   assert.match(await orchestrator.handleMessage('c2', '!settings'), /model-a.*\(default\)/);
+});
+
+// ---------- !strategy (memory strategy per chat) ----------
+
+test('!strategy lists the strategies with the active and default one', async () => {
+  const { orchestrator } = setup();
+  const text = await orchestrator.handleMessage('c1', '!strategy');
+  assert.match(text, /`none` S0: no long-term memory/);
+  assert.match(text, /`last-n` S1 \(active, default\)/);
+  assert.match(text, /last 4 messages \(recency window\)/);
+  assert.equal(await orchestrator.handleMessage('c1', '!strategies'), text); // alias
+});
+
+test('!strategy switches by id or S-number, records the switch, and every run records the strategy used', async () => {
+  const { orchestrator, settings, events, db } = setup();
+  await orchestrator.handleMessage('c1', 'one');
+  assert.match(await orchestrator.handleMessage('c1', '!strategy S0'), /from `last-n` \(S1\) to `none` \(S0\)/);
+  assert.equal(settings.get('c1').strategyId, 'none');
+  await orchestrator.handleMessage('c1', 'two');
+  assert.match(await orchestrator.handleMessage('c1', '!strategy LAST-N'), /to `last-n` \(S1\)/);
+
+  const switches = events.list('c1').filter((e) => e.type === 'strategy_change');
+  assert.deepEqual(switches.map((e) => [e.details, e.messageCount]), [
+    [{ from: 'last-n', to: 'none' }, 2],
+    [{ from: 'none', to: 'last-n' }, 4],
+  ]);
+  const runStrategies = db.prepare("SELECT strategy FROM runs WHERE conversation_id = 'c1' ORDER BY id").all() as { strategy: string }[];
+  assert.deepEqual(runStrategies.map((r) => r.strategy), ['last-n', 'none']);
+});
+
+test('S0 sends only the recency window; S1 sends everything that fits', async () => {
+  const { orchestrator, fake } = setup();
+  for (let i = 1; i <= 4; i++) await orchestrator.handleMessage('c1', `fact ${i}`); // 8 stored messages
+  await orchestrator.handleMessage('c1', '!strategy none');
+  await orchestrator.handleMessage('c1', 'question');
+
+  const sent = fake('model-a').calls.at(-1)?.messages.map((m) => m.content);
+  // Stored: fact 1, reply, fact 2, reply, fact 3, reply, fact 4, reply, question.
+  // S0 = system prompt + only the last 4 of them (the recency window)
+  assert.deepEqual(sent, ['You are a test assistant.', 'reply from model-a', 'fact 4', 'reply from model-a', 'question']);
+
+  await orchestrator.handleMessage('c1', '!strategy last-n');
+  await orchestrator.handleMessage('c1', 'question 2');
+  assert.ok(fake('model-a').calls.at(-1)?.messages.some((m) => m.content === 'fact 1'));
+});
+
+test('!strategy rejects unknown names safely, handles "default" and "already uses"', async () => {
+  const { orchestrator, settings, events } = setup();
+  const reply = await orchestrator.handleMessage('c1', '!strategy `@channel` x'.padEnd(80, 'x'));
+  // Shown inside one code span: backticks replaced, cut to 40 characters, so @channel cannot ping anyone
+  assert.match(reply, /^Unknown memory strategy `'@channel' x{29}`\./);
+  assert.ok(!reply.includes('`@channel`')); // the echoed text cannot break out of its code span
+  assert.match(await orchestrator.handleMessage('c1', '!strategy last-n'), /already uses `last-n` \(S1\)/);
+
+  await orchestrator.handleMessage('c1', '!strategy none');
+  assert.match(await orchestrator.handleMessage('c1', '!strategy default'), /to `last-n` \(S1\)/);
+  assert.equal(settings.get('c1').strategyId, null); // follows the default again
+  assert.equal(events.list('c1').filter((e) => e.type === 'strategy_change').length, 2);
+});
+
+test('a chat whose saved strategy no longer exists falls back to the default', async () => {
+  const { orchestrator, settings, db } = setup();
+  settings.update('c1', { strategyId: 'removed-strategy' });
+  assert.match(
+    await orchestrator.handleMessage('c1', '!settings'),
+    /Memory strategy: `last-n` \(S1\) \(default; the saved strategy `removed-strategy` no longer exists\)/,
+  );
+  assert.equal(await orchestrator.handleMessage('c1', 'hello'), 'reply from model-a');
+  const run = db.prepare("SELECT strategy FROM runs WHERE conversation_id = 'c1'").get() as { strategy: string };
+  assert.equal(run.strategy, 'last-n'); // the run records the strategy actually used
+});
+
+test('!memory previews exactly what the chat\'s strategy sends (S0: only the recency window)', async () => {
+  const { orchestrator } = setup();
+  for (let i = 1; i <= 3; i++) await orchestrator.handleMessage('c1', `fact ${i}`); // 6 stored messages
+  await orchestrator.handleMessage('c1', '!strategy none');
+  const preview = await orchestrator.handleMessage('c1', '!memory');
+  assert.match(preview, /Strategy: `none` \(S0\)/);
+  assert.match(preview, /system prompt \+ 4 of 6 stored message\(s\)/);
+  assert.match(preview, /\[3\] user: fact 2/);
+  assert.ok(!preview.includes('fact 1')); // outside the window: not sent, so not shown
+});
+
+test('!strategy default tells the user the chat now follows the default, even if it was the same strategy', async () => {
+  const { orchestrator, settings, events } = setup();
+  await orchestrator.handleMessage('c1', '!strategy last-n'); // explicit choice, same as the default
+  assert.equal(settings.get('c1').strategyId, 'last-n');
+  assert.match(await orchestrator.handleMessage('c1', '!strategy default'), /now follows the default strategy `last-n` \(S1\)/);
+  assert.equal(settings.get('c1').strategyId, null);
+  assert.equal(events.list('c1').filter((e) => e.type === 'strategy_change').length, 0); // nothing changed for the model
+});
+
+test('regression: S0 always sends the question, even if the code sets recentWindow 0', async () => {
+  const { orchestrator, fake } = setup({ memory: { defaultStrategy: 'none', recentWindow: 0 } });
+  await orchestrator.handleMessage('c1', 'first');
+  await orchestrator.handleMessage('c1', 'my question');
+  assert.deepEqual(fake('model-a').calls.at(-1)?.messages.map((m) => m.content), ['You are a test assistant.', 'my question']);
 });

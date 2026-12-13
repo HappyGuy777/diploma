@@ -2,6 +2,8 @@ import type { TokenCounter } from '../context/tokenCounter.js';
 import type { EventStore } from '../conversation/events.js';
 import type { DeleteMode, SettingsStore } from '../conversation/settings.js';
 import type { ConversationStore } from '../conversation/store.js';
+import { createStrategies, DEFAULT_MEMORY_CONFIG, findStrategy, type MemoryConfig } from '../memory/registry.js';
+import type { MemoryStrategy } from '../memory/types.js';
 import type { AvailableModel, ModelRegistry } from '../models/registry.js';
 import type { ConversationLimits } from '../usage/limits.js';
 import type { RunStore } from '../usage/runs.js';
@@ -19,14 +21,12 @@ export interface OrchestratorDeps {
   defaultTemperature: number;
   defaultDeleteMode: DeleteMode;
   limits: ConversationLimits;
+  memory?: MemoryConfig; // default strategy and recency window (models.json); built-in defaults if missing
+  strategies?: MemoryStrategy[]; // available strategies; createStrategies() if missing
   botVersion?: string; // shown by !start / !help (from bot/package.json)
   clock?: () => Date; // current date and time (daily limits), replaceable in tests
   timer?: () => number; // milliseconds for measuring latency, replaceable in tests
 }
-
-// The only memory strategy that exists so far. Recorded in every run so later
-// experiments can compare strategies.
-export const MEMORY_STRATEGY = 'last-n';
 
 // The model chosen for this conversation if it is still usable, otherwise the default
 export function resolveActiveModel(deps: OrchestratorDeps, conversationId: string): AvailableModel | undefined {
@@ -43,4 +43,26 @@ export function resolveDeleteMode(deps: OrchestratorDeps, conversationId: string
 
 export function resolveTemperature(deps: OrchestratorDeps, conversationId: string): number {
   return deps.settings.get(conversationId).temperature ?? deps.defaultTemperature;
+}
+
+export function memoryConfig(deps: OrchestratorDeps): MemoryConfig {
+  return deps.memory ?? DEFAULT_MEMORY_CONFIG;
+}
+
+const BUILT_IN_STRATEGIES = createStrategies();
+
+export function availableStrategies(deps: OrchestratorDeps): readonly MemoryStrategy[] {
+  return deps.strategies ?? BUILT_IN_STRATEGIES;
+}
+
+// The strategy chosen for this conversation (!strategy) if it still exists, otherwise the default.
+// Same pattern as resolveActiveModel: a removed strategy never breaks a chat.
+export function resolveStrategy(deps: OrchestratorDeps, conversationId: string): MemoryStrategy {
+  const strategies = availableStrategies(deps);
+  const chosenId = deps.settings.get(conversationId).strategyId;
+  const chosen = chosenId ? findStrategy(strategies, chosenId) : undefined;
+  const fallback = findStrategy(strategies, memoryConfig(deps).defaultStrategy) ?? strategies[0];
+  const strategy = chosen ?? fallback;
+  if (!strategy) throw new Error('No memory strategy is configured');
+  return strategy;
 }

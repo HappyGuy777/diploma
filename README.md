@@ -121,7 +121,7 @@ Full description with pipelines, data model and code layout: `docs/architecture.
 |---|---|
 | Mattermost adapter (REST + WebSocket) | Done |
 | Orchestrator + per-conversation queue | Done |
-| Text commands | `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`, `!start` (bot version) done; `!memory` read-only preview done (pin/forget later); `!forget` later |
+| Text commands | `!commands`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!strategy`, `!usage`, `!tokens`, `!requests`, `!money`, `!start` (bot version) done; `!memory` read-only preview done (pin/forget later); `!forget` later |
 | Conversation store, settings store (SQLite, migrations) | Done |
 | Model registry and switching (`models.json` + keys in `.env`, `!model`) | Done; switches recorded as events for research |
 | Context builder (S1 last-N within a token budget) | Done |
@@ -186,7 +186,7 @@ What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `e
 | M1 | First model: neutral store, OpenAI-compatible adapter, bot answers with a real model | **Done, tested live with Groq (2026-12-12).** Orchestrator, queue, runs, settings, `!settings`/`!temperature` (45 tests). Needs provider keys and a real test in Mattermost |
 | M2 | Multiple models (3 hosted + local), `!model` switching | **Code done.** `!model` with switch events; 3 hosted models configured; Ollama entry prepared (disabled). Needs a live test |
 | M3 | Cost: token and cost tracking, budgets, notifications | **Code done.** Daily request/token quotas per model, token/USD limits per chat, warnings, `!usage` `!tokens` `!requests` `!money` |
-| M4a | Embeddings + S3 vector retrieval; session builder | **Started 2026-12-13:** message authors stored (migration 5). Next: memory interface, embeddings, S3 |
+| M4a | Embeddings + S3 vector retrieval; session builder | **Started 2026-12-13:** message authors stored (migration 5); `MemoryStrategy` interface + shared packer, S1 moved behind it; `!strategy` with S0 and S1 (migration 6), **tested live 2026-12-13** (S0 forgets outside the window, S1 recalls). bge-m3 downloaded by the student. Next: Ollama embedder, S3, session builder |
 | M4b | Event and entity extraction + S4 EGM (event-entity graph, design in `docs/memory-strategies.md` §5) | Not started |
 | M4c | S5 VEGM + packing rules; S2 summary if time allows | Not started |
 | M5 | Evaluation harness, experiments, human pilot | Not started |

@@ -69,10 +69,10 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | File | What it does |
 |---|---|
 | `orchestrator.ts` | Handles one message: command or normal message. Normal message: store → active model and temperature → daily limits → build context → call model → store reply → record run → warnings. Turns errors into friendly replies. |
-| `commandHandlers.ts` | Executes the `!` commands: `!commands` (shows the bot version), `!memory`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!usage`, `!tokens`, `!requests`, `!money`. Records model switches and temperature changes as events. |
-| `commands.ts` | Parses `!command argument`, aliases (`!help`, `!start`, `!models`, `!cost`) and the command list text. |
-| `memory.ts` | `buildMemoryContext()`: what the memory strategy (S1 today) selects for a model call, used by the orchestrator; `memoryPreviewText()`: the read-only `!memory` preview built with the same function. |
-| `deps.ts` | `OrchestratorDeps` (everything passed in from outside, including `botVersion`), the memory strategy name, and the rules for the active model, temperature and delete mode. |
+| `commandHandlers.ts` | Executes the `!` commands: `!commands` (shows the bot version), `!memory`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!strategy`, `!usage`, `!tokens`, `!requests`, `!money`. Records model switches, strategy changes and temperature changes as events. |
+| `commands.ts` | Parses `!command argument`, aliases (`!help`, `!start`, `!models`, `!cost`, `!strategies`) and the command list text. |
+| `memory.ts` | `buildMemoryContext()`: the chat's strategy selects items, the shared packer fits them into the budget; used by the orchestrator; `memoryPreviewText()`: the read-only `!memory` preview built with the same function. |
+| `deps.ts` | `OrchestratorDeps` (everything passed in from outside, including `botVersion`, `memory`, `strategies`) and the rules for the active model, strategy (`resolveStrategy`, `availableStrategies`, `memoryConfig`), temperature and delete mode. |
 | `queue.ts` | `KeyedQueue`: runs tasks one at a time per conversation, in parallel across conversations. |
 
 ### `src/core/conversation/` - stored data per conversation
@@ -98,11 +98,21 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | `types.ts` | `ModelProvider` interface, `ChatMessage`, `GenerateOptions` (temperature, maxTokens, seed), `Usage`, `ProviderError` with HTTP status and a reason (`http`, `timeout`, `network`, `invalid_response`, `empty_response`, `reply_limit`). |
 | `openaiCompatible.ts` | Adapter for any OpenAI-compatible API (Groq, OpenRouter, Gemini's compatibility endpoint, Ollama). Plain `fetch`; the timeout covers the whole response; the API key is redacted from all error texts. |
 
+### `src/core/memory/` - memory strategies and the shared packer
+
+| File | What it does |
+|---|---|
+| `types.ts` | The `MemoryStrategy` interface (`select()` returns `MemoryItem`s, most important first) and `MemoryItem` (what, source message ids, reason). |
+| `none.ts` | S0 (`none`): selects nothing; the model gets only the recency window (lower baseline). |
+| `lastN.ts` | S1 (`last-n`): offers every stored message, newest first. |
+| `registry.ts` | `createStrategies()` (all strategies, thesis order), `findStrategy()` (by id or S-label), `MemoryConfig` and its defaults (`last-n`, recent window 4). |
+| `packer.ts` | `packContext()`: the only place a prompt is built, for every strategy: system prompt, then the recency window, then the strategy's items, until the next one does not fit; messages sent in chronological order. `ContextTooLargeError`, `BuiltContext`, `PackedContext`. |
+
 ### `src/core/context/` - what goes into the prompt
 
 | File | What it does |
 |---|---|
-| `builder.ts` | Strategy S1 (last-n): system prompt + newest messages that fit into the budget; throws `ContextTooLargeError` if nothing fits. |
+| `builder.ts` | `buildContext()`: the original S1 function, now a thin wrapper over `packContext()` (kept so its tests prove the packer behaves like S1 always did). |
 | `tokenCounter.ts` | Rough token estimate (placeholder; calibrate with `npm run analyze`, table "Token estimate calibration"). |
 
 ### `src/core/usage/` - measuring and limiting
@@ -146,6 +156,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | `mattermostAuthor.test.ts` | Mattermost user → neutral author (prefix, missing or long username) |
 | `storage.test.ts` | Settings, events and run stores, daily totals, cost formula, shared database, upgrades from old database versions |
 | `contextBuilder.test.ts` | Last-n selection, budget, errors, token estimate |
+| `memoryPacker.test.ts` | S1 selection; packer: recency window first, no duplicates, chronological order, stop at the first item that does not fit |
 | `openaiCompatible.test.ts` | Requests and responses against a fake server; optional settings; every error reason |
 | `queue.test.ts` | Order within a conversation, parallelism across conversations, errors |
 | `models.test.ts` | `models.json` validation (including the shipped file), registry availability rules, limits |
@@ -190,7 +201,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 **Change the database:** add a new step at the end of `MIGRATIONS` in `storage/sqlite.ts`, then a store class that receives the shared `DatabaseSync`. Test the upgrade like in `storage.test.ts`.
 
-**Add a memory strategy (M4):** see `docs/memory-strategies.md` and the draft `MemoryStrategy` interface in `docs/architecture.md`. The orchestrator and `!memory` both call `buildMemoryContext()` in `orchestrator/memory.ts`; it will call the selected strategy instead, and write the strategy name into every run (`MEMORY_STRATEGY` in `deps.ts` today).
+**Add a memory strategy (M4):** implement `MemoryStrategy` (`core/memory/types.ts`): `select()` returns items, most important first, with a reason; never build the prompt yourself, the packer does that. See `lastN.ts` for the smallest example. Add it to `createStrategies()` in `core/memory/registry.ts`; then `!strategy` lists it, `resolveStrategy()` (`orchestrator/deps.ts`) picks it per chat, and its `id` is written into every run.
 
 ## 6. Continuous integration
 
