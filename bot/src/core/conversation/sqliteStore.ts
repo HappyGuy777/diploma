@@ -1,7 +1,7 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { openDatabase } from '../storage/sqlite.js';
 import type { ConversationStore } from './store.js';
-import type { Message, NewMessage, Role } from './types.js';
+import type { Message, MessageAuthor, NewMessage, Role } from './types.js';
 
 // Shape of a row as stored in the database
 type Row = {
@@ -11,7 +11,15 @@ type Row = {
   content: string;
   model_id: string | null;
   created_at: string;
+  author_ref: string | null;
+  author_name: string | null;
 };
+
+// Builds the optional author from the two columns; no ref means "author unknown"
+function rowToAuthor(r: Row): MessageAuthor | undefined {
+  if (r.author_ref === null) return undefined;
+  return r.author_name === null ? { ref: r.author_ref } : { ref: r.author_ref, name: r.author_name };
+}
 
 function rowToMessage(r: Row): Message {
   const base = {
@@ -21,8 +29,14 @@ function rowToMessage(r: Row): Message {
     content: r.content,
     createdAt: r.created_at,
   };
-  // modelId is optional: only include it when the row has one
-  return r.model_id === null ? base : { ...base, modelId: r.model_id };
+  // modelId and author are optional: only include them when the row has them
+  // (exactOptionalPropertyTypes: a property is either present with a value or absent)
+  const author = rowToAuthor(r);
+  return {
+    ...base,
+    ...(r.model_id === null ? {} : { modelId: r.model_id }),
+    ...(author === undefined ? {} : { author }),
+  };
 }
 
 export class SqliteConversationStore implements ConversationStore {
@@ -44,10 +58,10 @@ export class SqliteConversationStore implements ConversationStore {
     this.db = typeof pathOrDb === 'string' ? openDatabase(pathOrDb) : pathOrDb;
 
     this.insert = this.db.prepare(
-      'INSERT INTO messages (conversation_id, role, content, model_id, created_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO messages (conversation_id, role, content, model_id, created_at, author_ref, author_name) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
     this.select = this.db.prepare(
-      'SELECT id, conversation_id, role, content, model_id, created_at FROM messages WHERE conversation_id = ? AND archived_at IS NULL ORDER BY id ASC',
+      'SELECT id, conversation_id, role, content, model_id, created_at, author_ref, author_name FROM messages WHERE conversation_id = ? AND archived_at IS NULL ORDER BY id ASC',
     );
     // Only the active history: archived messages stay until someone removes them on purpose
     this.remove = this.db.prepare('DELETE FROM messages WHERE conversation_id = ? AND archived_at IS NULL');
@@ -67,6 +81,8 @@ export class SqliteConversationStore implements ConversationStore {
       msg.content,
       msg.modelId ?? null,
       createdAt,
+      msg.author?.ref ?? null,
+      msg.author?.name ?? null,
     );
     return { ...msg, id: Number(result.lastInsertRowid), createdAt };
   }

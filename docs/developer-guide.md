@@ -61,7 +61,8 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 | File | What it does |
 |---|---|
-| `client.ts` | Mattermost REST calls (`getMe`, `createPost`) and the WebSocket listener with automatic reconnect and a 30-second heartbeat. The only Mattermost-specific code. |
+| `author.ts` | `toMessageAuthor`: a Mattermost user id (+ username) becomes the core's neutral author `mattermost:<user_id>`. |
+| `client.ts` | Mattermost REST calls (`getMe`, `getUsername` with an in-memory cache, `createPost`) and the WebSocket listener with automatic reconnect and a 30-second heartbeat. The only Mattermost-specific code. |
 
 ### `src/core/orchestrator/` - the pipeline
 
@@ -80,7 +81,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 |---|---|
 | `types.ts` | Neutral message format (`Message`, `NewMessage`, `Role`). |
 | `store.ts` | `ConversationStore` interface: add, get the active history, clear (delete active), archive (keep but hide), count archived. |
-| `sqliteStore.ts` | SQLite implementation of `ConversationStore`; archived messages have `archived_at` set. Accepts a path or a shared database. |
+| `sqliteStore.ts` | SQLite implementation of `ConversationStore`; archived messages have `archived_at` set; user messages carry an optional author (`author_ref`, `author_name`, migration 5). Accepts a path or a shared database. |
 | `settings.ts` | `SettingsStore`: per-conversation model, temperature and delete mode (null = default); `DeleteMode` type. |
 | `events.ts` | `EventStore`: model switches, temperature changes and resets, with the message count at that moment (research data). |
 
@@ -141,7 +142,8 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 | File | What it covers |
 |---|---|
-| `sqliteStore.test.ts` | Saving, ordering, separation and clearing of messages; Armenian text; role check |
+| `sqliteStore.test.ts` | Saving, ordering, separation and clearing of messages; Armenian text; role check; message authors |
+| `mattermostAuthor.test.ts` | Mattermost user → neutral author (prefix, missing or long username) |
 | `storage.test.ts` | Settings, events and run stores, daily totals, cost formula, shared database, upgrades from old database versions |
 | `contextBuilder.test.ts` | Last-n selection, budget, errors, token estimate |
 | `openaiCompatible.test.ts` | Requests and responses against a fake server; optional settings; every error reason |

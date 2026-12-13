@@ -14,6 +14,7 @@ Working hypotheses (to be tested, not claimed):
 - **H3.** VEGM (S5) recovers facts that EGM (S4) misses because of extraction errors.
 - **H4.** Retrieval and graph strategies use fewer prompt tokens per answer but add maintenance cost; total cost per conversation may be higher or lower depending on conversation length.
 - **H5.** The model switch itself causes measurable loss only for strategies that store model-written memory (summaries, extracted events), not for raw-message strategies.
+- **H6.** In multi-speaker conversations, entity links (`said_by`, `about`) in S4/S5 answer "who said / what about X" questions correctly more often than S3. (Added 2026-12-13 with the event-entity graph; tested only if multi-speaker scenarios are built.)
 
 ## 2. Scenarios
 
@@ -21,6 +22,7 @@ Working hypotheses (to be tested, not claimed):
 - Planted facts at known positions: early, middle, late.
 - Fact types: static facts (name, number, date), preferences, decisions, **updated facts** ("changed my mind"), facts spread across two messages, distractors (similar but irrelevant).
 - Some scenarios with several topics (for EGM/VEGM topic links) and pauses (for session boundaries).
+- Some **multi-speaker** scenarios (two or more simulated users, several projects) with questions such as "what did X say about project Y?" (for H6). The ledger records who stated each fact and which entity it is about.
 - Languages: English first; Armenian scenarios if time allows (also used for the token-overhead study).
 - Every scenario has a **ground-truth ledger**: fact id, planted message, current value, superseded values.
 - Scenarios are saved as files and versioned; a separate **dev set** is used for tuning (k, hops, gap), the **test set** only for final runs.
@@ -64,6 +66,7 @@ Reproducibility: temperature 0, seed where supported, fixed model versions recor
 | Cost | Tokens × prices from config, per answer and per conversation |
 | Latency | Per answer; indexing time reported separately |
 | Extraction precision / recall (S4, S5) | Correct extracted events / all extracted; ledger facts extracted / all ledger facts |
+| Entity error rate (S4, S5) | Entities wrongly split or merged / all entities in the ledger |
 | Token estimate error | Heuristic estimate vs provider usage (calibration, Armenian study) |
 
 ## 6. Results format and analysis command

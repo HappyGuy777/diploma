@@ -74,9 +74,14 @@ Grouped by topic; within a group, roughly from basic to advanced.
 | **Event** | A meaningful unit extracted from messages: a fact, decision, topic or open question. Stored as a short text + type + time + embedding. |
 | **Event extraction / extractor** | An LLM step that reads new messages and outputs events and links. One fixed (cheap or local) extractor model is used in experiments. |
 | **Event graph** | Events as nodes, connected by typed edges. An index on top of the stored messages. |
-| **Edge types** | `source` (event → message), `contains` (session → event), `next` (session → following session), `follows` (event → later event in the same topic), `supersedes` (newer event replaces an older one), `relates_to` (loosely related), `part_of` (event → topic). |
-| **Superseded fact** | A fact that was later changed ("budget 500" → "budget 700"). The old one is kept for history but marked as not current. |
-| **EGM (S4) - Event Graph Memory** | Strategy: find relevant events by meaning, follow their edges (always to the newest version), fetch their source messages, pack them. |
+| **Entity** | A person, project or other thing that events are about. A node in the event graph, with a name and aliases. Armenian term (proposed, student to confirm): «էություն». |
+| **Event-entity graph** | The EGM design since 2026-12-13: events are the main nodes, entities are anchors linked by `about` and `said_by`. Armenian term (proposed, student to confirm): «իրադարձություն-էություն գրաֆ». |
+| **Entity resolution** | Deciding which entity a name or user refers to ("Marc", "@marc" and "he" → one person). Chat users are resolved by platform ids, other names by the extractor. Armenian term (proposed, student to confirm): «էությունների նույնականացում». |
+| **Author reference** | A neutral id of the message author made by the platform adapter, for example `mattermost:<user_id>`; the core never sees platform ids directly. Armenian term (proposed, student to confirm): «հեղինակի հղում». |
+| **Edge types** | `source` (event → message), `contains` (session → event), `next` (session → following session), `follows` (event → later event in the same topic), `supersedes` (newer event replaces an older one), `relates_to` (loosely related), `part_of` (event → topic), `about` (event → entity), `said_by` (event → person who wrote the source message). |
+| **Validity interval** | `valid_from` / `valid_to` on an event: when the fact was true. An empty `valid_to` means it is still current. Idea taken from Zep / Graphiti. Armenian term (proposed, student to confirm): «վավերականության միջակայք». |
+| **Superseded fact** | A fact that was later changed ("budget 500" → "budget 700"). The old one is kept for history, gets a `valid_to`, and is not current any more. |
+| **EGM (S4) - Event Graph Memory** | Strategy: find relevant events by meaning (and through entities named in the question), follow their edges (always to the newest version), fetch their source messages, pack them. |
 | **VEGM (S5) - Vector Event Graph Memory** | EGM plus session nodes: search both events and sessions; events give precise current facts, sessions give the raw surrounding text and catch facts the extractor missed. |
 | **Provenance** | Knowing which original message(s) a memory item came from. Every event and session keeps it. |
 | **Maintenance cost** | Tokens/money/time spent building memory (extraction, embeddings, summaries), as opposed to answering. |
@@ -101,6 +106,7 @@ Grouped by topic; within a group, roughly from basic to advanced.
 | **2x2 design** | Every strategy is run with and without a model switch, at the same budget, so the two kinds of loss can be told apart. |
 | **Ablation study** | Comparing variants that add or remove one component (vectors only, graph only, both) to see which component causes the gain. S3/S4/S5 form one. |
 | **Extraction precision / recall** | How many extracted events are correct / how many planted facts were extracted at all. |
+| **Entity error rate** | Share of entities that were wrongly split (one person as two entities) or wrongly merged (two people as one). |
 | **Latency** | Time from the user's message to the reply. |
 | **Confidence interval** | A range showing how certain a measured average is, from repeated runs. |
 | **Human pilot** | A small test with real people (with consent) for usability, not for the main numbers. |

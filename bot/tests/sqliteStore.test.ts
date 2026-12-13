@@ -70,3 +70,17 @@ test('archive hides messages from the active history but keeps them; clear delet
   assert.equal(store.archive('c'), 0); // nothing active left
   store.close();
 });
+
+test('stores the author of a message; messages without one have no author', () => {
+  const store = new SqliteConversationStore(':memory:');
+  store.addMessage({ conversationId: 'c', role: 'user', content: 'a', author: { ref: 'mattermost:u1', name: 'ashot' } });
+  store.addMessage({ conversationId: 'c', role: 'user', content: 'b', author: { ref: 'mattermost:u2' } });
+  store.addMessage({ conversationId: 'c', role: 'assistant', content: 'c', modelId: 'model-a' });
+
+  const msgs = store.getMessages('c');
+  assert.deepEqual(msgs[0]?.author, { ref: 'mattermost:u1', name: 'ashot' });
+  assert.deepEqual(msgs[1]?.author, { ref: 'mattermost:u2' }); // name unknown: no name property at all
+  assert.equal('name' in (msgs[1]?.author ?? {}), false);
+  assert.equal('author' in (msgs[2] ?? {}), false);
+  store.close();
+});

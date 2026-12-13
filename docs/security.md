@@ -44,7 +44,7 @@
 
 ## 4. Data privacy
 
-**Stored by the bot** (`bot/data/app.db`): message text and role, which model answered, archived messages from earlier conversations (see below), per-chat settings, usage records (tokens, cost, latency, errors), conversation events (model switches, temperature changes, resets). No passwords, no email addresses, no Mattermost profile data. The conversation id is the Mattermost DM channel id.
+**Stored by the bot** (`bot/data/app.db`): message text and role, which model answered, archived messages from earlier conversations (see below), per-chat settings, usage records (tokens, cost, latency, errors), conversation events (model switches, temperature changes, resets). Since v1.2.0 also **who wrote each user message**: the Mattermost user id (as `mattermost:<user_id>`) and the username at that time (needed later for `said_by` in the event-entity graph). No passwords, no email addresses, no other Mattermost profile data. The conversation id is the Mattermost DM channel id. The author is not sent to any model yet.
 
 **Sent to providers:** the system prompt and the selected history for each answer. Nothing else (no ids, no usernames).
 
@@ -56,7 +56,7 @@
 
 **Pilot users:** must be told, before using the bot, what is stored, where it is sent, for what purpose and for how long, and must agree. Draft notice (adapt and translate):
 
-> This is a research prototype for a diploma project. Your messages to the bot are stored on the project server and sent to external AI providers (or a local model) to generate answers. Please do not share personal or confidential information. Usage statistics (number of tokens, response times) are used anonymously in the thesis. When you start a new conversation (`!new`), earlier messages are kept in an archive for the research unless you choose `!deletemode delete`. Data is deleted after the project ends. Contact: ...
+> This is a research prototype for a diploma project. Your messages to the bot are stored on the project server and sent to external AI providers (or a local model) to generate answers. Please do not share personal or confidential information. The bot also stores your Mattermost user id and username with each message, to know who said what. Usage statistics (number of tokens, response times) are used anonymously in the thesis. When you start a new conversation (`!new`), earlier messages are kept in an archive for the research unless you choose `!deletemode delete`. Data is deleted after the project ends. Contact: ...
 
 **Retention:** to decide and write here (proposal: delete all pilot data after the defense). Check the university's rules and the applicable personal-data law before the pilot (not verified here).
 

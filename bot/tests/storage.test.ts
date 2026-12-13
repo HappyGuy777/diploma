@@ -170,3 +170,32 @@ test('a version-2 database (before conversation events) is upgraded to the curre
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a version-4 database is upgraded: old messages keep working with an unknown author', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-db-'));
+  const path = join(dir, 'v4.db');
+  try {
+    // Build the schema exactly up to migration 4, as an existing bot database would have it
+    const v4 = new DatabaseSync(path);
+    v4.exec(`
+      CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, model_id TEXT, created_at TEXT NOT NULL, archived_at TEXT);
+      INSERT INTO messages (conversation_id, role, content, created_at)
+        VALUES ('c1', 'user', 'old message', '2026-12-12T10:00:00.000Z');
+      PRAGMA user_version = 4;
+    `);
+    v4.close();
+
+    const db = openDatabase(path);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION);
+    const store = new SqliteConversationStore(db);
+    const [old] = store.getMessages('c1');
+    assert.equal(old?.content, 'old message');
+    assert.equal(old?.author, undefined); // old rows: author unknown
+    store.addMessage({ conversationId: 'c1', role: 'user', content: 'new', author: { ref: 'mattermost:u1', name: 'ashot' } });
+    assert.deepEqual(store.getMessages('c1')[1]?.author, { ref: 'mattermost:u1', name: 'ashot' });
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

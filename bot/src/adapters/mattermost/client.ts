@@ -42,6 +42,23 @@ export class MattermostClient {
     return this.api('/users/me');
   }
 
+  // Username of a user id. Posts carry only the id, so we ask once per user and remember the answer
+  // while the bot runs (a rename is picked up after a restart). Returns undefined if the lookup fails:
+  // the message is then stored with the id only, and the reply is never blocked by this.
+  private usernames = new Map<string, string>();
+  async getUsername(userId: string): Promise<string | undefined> {
+    const cached = this.usernames.get(userId);
+    if (cached !== undefined) return cached;
+    try {
+      const user = await this.api<{ username: string }>(`/users/${encodeURIComponent(userId)}`);
+      this.usernames.set(userId, user.username);
+      return user.username;
+    } catch (err) {
+      console.error(`Could not look up the username of ${userId}`, err);
+      return undefined;
+    }
+  }
+
   // Post a message into a channel (or into a thread if rootId is set)
   async createPost(channelId: string, message: string, rootId = ''): Promise<void> {
     await this.api('/posts', {

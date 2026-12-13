@@ -11,14 +11,14 @@
 | S1 | Last-N | Newest messages that fit | - | Main baseline (done) |
 | S2 | Rolling summary | Summary of older messages + newest | LLM for summaries | Classic comparison |
 | S3 | Vector retrieval | Messages most similar to the question | Embedding model | "Vectors only" |
-| S4 | EGM - Event Graph Memory | Relevant events + their links + sources | Extractor LLM + embeddings for events | "Graph" (main contribution) |
+| S4 | EGM - Event Graph Memory | Relevant events + their entities and links + sources | Extractor LLM + embeddings for events | "Graph" (main contribution) |
 | S5 | VEGM - Vector Event Graph Memory | EGM + raw session nodes | All of the above | "Vectors + graph" (main contribution) |
 
 Every strategy also gets the **recency window** (last 2-4 messages), so differences come from long-term memory only.
 
 S3, S4 and S5 form an **ablation**: vectors only / graph / both. This shows which component causes any gain.
 
-Origin of the ideas: the event graph (S4) and the session-node extension (S5) were proposed by the student; the assistant helped structure them (edge types, inactivity-gap sessions, ablation design). See `docs/ai-usage-log.md`.
+Origin of the ideas: the event graph (S4) and the session-node extension (S5) were proposed by the student; the assistant helped structure them (edge types, inactivity-gap sessions, ablation design). On 2026-12-13 the student extended EGM with entity nodes (event-entity graph); validity intervals were adopted from Zep / Graphiti, the closest related system. See `docs/ai-usage-log.md` and `docs/related-work.md`.
 
 ## 2. S1 - Last-N (baseline, implemented)
 
@@ -55,20 +55,45 @@ EVENTS     [FACT budget=500] ──supersedes◄── [FACT budget=700]
                                [FACT deadline=May 5]
 ```
 
+### Event-entity graph (design decided 2026-12-13)
+
+Events stay the main nodes. **Entities** (people, projects, other things) are a second kind of node that events are attached to, so the graph can also answer "what did Marc say about the diploma?" or "what was decided for project X?". The entity idea was proposed by the student; validity times were taken from Zep / Graphiti (see `docs/related-work.md`).
+
+```
+[PERSON Ashot] ◄─said_by─ [DECISION budget=700] ─about─► [PROJECT Diploma]
+                               │ supersedes                     ▲ about
+                               ▼                                │
+                         [FACT budget=500] ─────────────────────┘
+                         valid: Dec 1 → Dec 10
+```
+
 ### Node and edge types (first version, keep small)
 
 - Event types: `fact`, `decision`, `topic`, `open_question`.
-- Edges: `source` (event → message), `follows` (earlier → later event in the same topic), `supersedes` (new → old version), `relates_to`, `part_of` (event → topic).
-- Each event: short text, optional entity/value (`budget` / `700`), status `current` or `superseded`, time, embedding, source message ids.
+- Entity types: `person`, `project`, `other`.
+- Edges:
+  - `source` (event → message): provenance.
+  - `about` (event → entity): from the extractor.
+  - `said_by` (event → person): from the author of the source message, given by the platform (no LLM).
+  - `supersedes` (new → old version), `follows` (earlier → later event in the same topic), `relates_to`, `part_of` (event → topic).
+- Each event: short text, optional attribute/value (`budget` / `700`), **validity interval** `valid_from` / `valid_to` (`valid_to` empty = still current; "current/superseded" is derived from it), time, embedding, source message ids.
+- Each entity: type, canonical name, embedding of the name, aliases.
+- A `person` may have a **role** (teacher, student, rector, ...) from the Mattermost profile Position field, with a validity interval; the model sees it only as a label ("ashot (student)"), no rules about whose statement wins.
+
+### Resolving entities (who or what is meant)
+
+- **Chat users** are resolved by the platform, not by the LLM: the adapter turns the message author (and `@mentions`) into a neutral reference such as `mattermost:<user_id>` (later `telegram:<id>`) plus a display name. The core keeps one `person` entity per reference in an alias table and never sees platform ids directly, so a second platform only has to fill the same field. Linking the same human across platforms is future work.
+- **Everything else** (names in plain text, people who are not chat users, projects) is resolved by the extractor: it receives the list of existing entities and must reuse their ids; names are normalised (case, spaces). No fuzzy merging in the first version.
 
 ### Building
 
-After new messages: the **extractor** (one fixed cheap or local model, temperature 0, strict JSON output) receives the new messages and the recent current events, and returns new events and edges. If a new fact has the same entity as a current fact, the old one becomes `superseded`.
+After new messages: the **extractor** (one fixed cheap or local model, temperature 0, strict JSON output) receives the new messages (with their authors), the recent current events and the existing entities, and returns new events, entities and edges. If a new fact has the same **entity + attribute** as a current fact, the old one gets `valid_to` set and a `supersedes` edge from the new one. Matching on entity + attribute (instead of a free-text entity string) keeps "budget" of project A from replacing "budget" of project B.
 
 ### Answering
 
 ```
 question → embed → top-k events (by similarity)
+         + entities named in the question (by name or embedding) → their current events
          → expand 1-2 hops along edges; always replace a superseded event by its newest version
          → collect source messages (provenance)
          → pack: current facts first, then source excerpts, then recency window
@@ -76,10 +101,13 @@ question → embed → top-k events (by similarity)
 
 ### Expected strengths and risks
 
-- + Gives the current value of changed facts (the `supersedes` edge).
+- + Gives the current value of changed facts (the `supersedes` edge and validity interval), and can also say what the value was before.
+- + Answers "who said / what about X" questions through `said_by` and `about`.
 - + Compact: few tokens per fact.
 - - Extraction errors: a missed fact is lost; an invented fact is harmful. Measured as extraction precision/recall.
+- - Entity resolution errors: one person split into two entities, or two merged into one. Measured as an entity error rate.
 - - Maintenance cost: every message goes through the extractor once.
+- - In a one-to-one chat `said_by` adds little; its value shows only in multi-speaker conversations.
 
 ## 6. S5 - VEGM (Vector Event Graph Memory)
 
@@ -124,6 +152,9 @@ Sessions are stored as database rows, not as separate files.
 | top-k and hop depth | k = 3-10, hops = 1-2 | Start k = 5, hops = 1; tune on a separate dev set, not on test scenarios |
 | Inactivity gap and size cap | minutes / tokens | Start with values from pilot data; record as config |
 | Summary in session nodes | yes / no | Optional; enables cheap S2 |
+| Entity types | person/project/other / richer types | Keep three for the first version |
+| Entity resolution for text names | extractor reuses ids / plus fuzzy or embedding merging | Extractor reuses ids + name normalisation; measure errors before adding more |
+| Keyword search next to vectors | vectors only / vectors + SQLite full-text search (FTS5) | Option to try for events and entity names (idea also used by Graphiti); decide after first S4 results |
 
 ## 8. Implementation order
 

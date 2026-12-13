@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { config } from './config.js';
 import { loadModelsConfig } from './modelsConfig.js';
 import { MattermostClient } from './adapters/mattermost/client.js';
+import { toMessageAuthor } from './adapters/mattermost/author.js';
 import { openDatabase } from './core/storage/sqlite.js';
 import { SqliteConversationStore } from './core/conversation/sqliteStore.js';
 import { SqliteSettingsStore } from './core/conversation/settings.js';
@@ -67,7 +68,9 @@ async function main() {
     const conversationId = `mattermost:${post.channel_id}`;
 
     try {
-      const reply = await orchestrator.handleMessage(conversationId, text);
+      // Who wrote it, in the core's neutral form ("mattermost:<user_id>" + username)
+      const author = toMessageAuthor(post.user_id, await mattermost.getUsername(post.user_id));
+      const reply = await orchestrator.handleMessage(conversationId, text, author);
       await mattermost.createPost(post.channel_id, reply, post.root_id);
     } catch (err) {
       console.error('Failed to handle message', err);

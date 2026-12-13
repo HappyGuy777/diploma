@@ -6,6 +6,7 @@ import { computeCost, nonAsciiShare } from '../usage/runs.js';
 import { CommandHandlers } from './commandHandlers.js';
 import { parseCommand } from './commands.js';
 import { MEMORY_STRATEGY, resolveActiveModel, resolveTemperature, type OrchestratorDeps } from './deps.js';
+import type { MessageAuthor } from '../conversation/types.js';
 import { buildMemoryContext } from './memory.js';
 import { KeyedQueue } from './queue.js';
 
@@ -30,21 +31,23 @@ export class Orchestrator {
   }
 
   // Messages of the same conversation are handled one after another (see KeyedQueue).
-  handleMessage(conversationId: string, text: string): Promise<string> {
-    return this.queue.run(conversationId, () => this.process(conversationId, text));
+  // author: who wrote the message, built by the platform adapter (optional: the eval harness
+  // and older callers may not know it; the message is then stored with an unknown author).
+  handleMessage(conversationId: string, text: string, author?: MessageAuthor): Promise<string> {
+    return this.queue.run(conversationId, () => this.process(conversationId, text, author));
   }
 
-  private async process(conversationId: string, text: string): Promise<string> {
+  private async process(conversationId: string, text: string, author: MessageAuthor | undefined): Promise<string> {
     const command = parseCommand(text);
     if (command) return this.commands.run(conversationId, command);
-    return this.answer(conversationId, text);
+    return this.answer(conversationId, text, author);
   }
 
   // ---------- normal messages ----------
 
-  private async answer(conversationId: string, userText: string): Promise<string> {
+  private async answer(conversationId: string, userText: string, author: MessageAuthor | undefined): Promise<string> {
     const { conversations, runs } = this.deps;
-    conversations.addMessage({ conversationId, role: 'user', content: userText });
+    conversations.addMessage({ conversationId, role: 'user', content: userText, ...(author ? { author } : {}) });
 
     const activeModel = resolveActiveModel(this.deps, conversationId);
     if (!activeModel) return this.noModelText();

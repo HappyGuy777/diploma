@@ -3,6 +3,48 @@
 All changes to the project, newest first. Each entry: what changed, why, and which files.
 From v1.1.0 on, every entry heading names the bot version (`"version"` in `bot/package.json`), which `!start` / `!help` show; `npm run check:docs` fails if the newest entry and `bot/package.json` disagree. New feature: raise the middle number (1.1.0 -> 1.2.0); fix only: raise the last number (1.1.0 -> 1.1.1).
 
+## 2026-12-13 - v1.2.0 - Message authors stored (start of M4a)
+
+**Why:** the event-entity graph (S4, decided 2026-12-13) needs `said_by`: who wrote the message a fact came from. Until now the core stored only the role (`user` / `assistant`), not which user. The student approved adding the author now, so data collected from here on already carries it.
+
+**Added**
+- Migration 5: `messages.author_ref` and `messages.author_name` - `bot/src/core/storage/sqlite.ts`. Older rows stay NULL (author unknown).
+- Neutral `MessageAuthor { ref, name? }` on `NewMessage` / `Message` - `bot/src/core/conversation/types.ts`; saved and loaded by `sqliteStore.ts`.
+- `Orchestrator.handleMessage(conversationId, text, author?)`: the optional author is stored on the user message.
+- Mattermost adapter: `toMessageAuthor` (`bot/src/adapters/mattermost/author.ts`) builds `mattermost:<user_id>` + username; `MattermostClient.getUsername` looks a username up once per user and caches it while the bot runs; a failed lookup stores the id only and never blocks the reply - `client.ts`, `index.ts`.
+- 6 tests: version-4 database upgrade, author save/load, orchestrator stores the author and does not send it to the model, adapter conversion (`storage.test.ts`, `sqliteStore.test.ts`, `orchestrator.test.ts`, new `mattermostAuthor.test.ts`). Total 118.
+
+**Changed**
+- Answers are unchanged: the author is not sent to the model yet.
+- Bot version 1.1.1 -> 1.2.0. Docs: `docs/security.md` (what is stored, pilot notice), `docs/developer-guide.md`, `docs/architecture.md`, `docs/decisions.md`, `README.md`.
+
+**Verified:** `npm run check` (typecheck, 118 tests, docs and secret checks).
+
+**Not verified:** the username lookup against a real Mattermost (`GET /api/v4/users/{id}`); it has no automated test because it needs a server. To check live: restart the bot, send a DM, then look at the newest row: `sqlite3 bot/data/app.db "SELECT role, author_ref, author_name FROM messages ORDER BY id DESC LIMIT 2"`.
+
+**Security checklist:** new stored data: Mattermost user id and username per user message (section 4 and the pilot notice updated). The username comes from the Mattermost server, not from message text, and is not sent to any model yet; when the extractor uses it (M4b), it is model input and needs a security test. No new secrets or dependencies.
+
+## 2026-12-13 - v1.1.1 - Event-entity graph design for EGM, Zep / Graphiti positioning (docs only)
+
+**Why:** the student asked whether Zep / Graphiti, a temporal knowledge-graph memory for agents, makes the planned event graph (S4 EGM) redundant. After comparing the two, the student decided to keep EGM, adopt Graphiti's validity intervals, and extend EGM with entity nodes (the student's idea), so the design is recorded before M4b.
+
+**Changed (documentation only, no code)**
+- `docs/memory-strategies.md` §5: EGM is now an **event-entity graph**: entity nodes (`person`, `project`, `other`), edges `about` and `said_by`, validity intervals `valid_from` / `valid_to`, `supersedes` matched on entity + attribute, entity resolution rules (chat users through platform ids, other names by the extractor), retrieval through entities named in the question, new risks. §7: open choices for entity types, resolution and keyword search (FTS5).
+- `docs/related-work.md`: Zep / Graphiti described as the closest related system, with a similar / different table and why it is not used as S4 (marked unverified until the student reads the sources).
+- `docs/decisions.md`: 2026-12-13 decisions; Proposed: message author field (migration), Graphiti as an optional external reference, FTS5 keyword search, multi-speaker scenarios.
+- `docs/architecture.md`: indexing and retrieval pipelines; planned tables `entities`, `entity_aliases`, new `events` columns, planned `messages.author_ref`.
+- `docs/evaluation.md`: hypothesis H6 (entity links help "who said / what about X" questions), multi-speaker scenarios, entity error rate.
+- `docs/glossary.md`: Entity, Event-entity graph, Entity resolution, Author reference, Validity interval, Entity error rate; edge types `about`, `said_by`. Armenian terms are proposals for the student to confirm.
+- `docs/future-work.md`: Telegram adapter note, cross-platform person linking.
+- `README.md`: contribution wording (event-centred member of the temporal graph-memory family; the contribution is the controlled comparison), M4b row, supervisor note.
+- Bot version 1.1.0 -> 1.1.1 (`bot/package.json`, `bot/package-lock.json`).
+
+**Not verified:** the Zep / Graphiti comparison comes from the assistant's knowledge, not from the paper or the repository; the student must check it before citing. Nothing about entities is implemented or tested yet.
+
+**What the student must do:** confirm the proposed Armenian terms in the glossary; read the Zep paper and the Graphiti README; decide when to add the message author field (M4a or M4b).
+
+**Security checklist:** no code, data, secrets or dependencies changed. Future note: storing message authors means storing user ids, which must go into `docs/security.md` (privacy) when the migration is built.
+
 ## 2026-12-12 - v1.1.0 - `!start` with the bot version, read-only `!memory` preview, version log
 
 **Why:** in the first live test the bot repeated the user's messages. The cause was old echo-bot replies still in the history, which S1 (last-N) kept sending to the model; a way to see what the bot actually sends would have shown this at once. The student also asked for `!start` (alias of `!help`) showing the bot version, and for every change to be logged with a version.

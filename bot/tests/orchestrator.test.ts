@@ -114,6 +114,23 @@ test('answers with the default model and stores both messages', async () => {
   assert.equal(fake('model-a').calls[0]?.options?.maxTokens, 500);
 });
 
+test('the author given by the adapter is stored on the user message only, and not sent to the model', async () => {
+  const { orchestrator, conversations, fake } = setup();
+  await orchestrator.handleMessage('c1', 'Hello', { ref: 'mattermost:u1', name: 'ashot' });
+  await orchestrator.handleMessage('c1', 'Again'); // no author given: stored as unknown
+
+  const stored = conversations.getMessages('c1');
+  assert.deepEqual(stored.map((m) => [m.role, m.author]), [
+    ['user', { ref: 'mattermost:u1', name: 'ashot' }],
+    ['assistant', undefined],
+    ['user', undefined],
+    ['assistant', undefined],
+  ]);
+  // Behaviour unchanged for now: the model sees the text only, not who wrote it
+  const sent = JSON.stringify(fake('model-a').calls[1]?.messages);
+  assert.ok(!sent.includes('ashot') && !sent.includes('mattermost:u1'));
+});
+
 test('records a run with tokens, cost and strategy', async () => {
   const { orchestrator, runs } = setup();
   await orchestrator.handleMessage('c1', 'Hello');

@@ -69,7 +69,9 @@ Acceptance criteria to define up front: answer quality with correct sources; no 
 
 ## 8. Other future ideas from the diploma discussions
 
-- Second platform adapter (Telegram) to prove platform independence.
+- Mattermost settings UI: change model, strategy and other settings with buttons or menus instead of `!` commands (polish item for the diploma if time allows; needs a small HTTP endpoint in the bot for Mattermost callbacks).
+- Second platform adapter (Telegram) to prove platform independence. The event-entity graph is ready for it: the adapter only has to give the neutral author reference (`telegram:<id>`).
+- Cross-platform person linking: one human with a Mattermost and a Telegram account becomes one `person` entity (needs a verified account-linking step, not guessing by name).
 - Matrix protocol adapter (its event-graph room model fits the event-graph memory idea).
 - Topic-shift detection for session boundaries.
 - Automatic model routing based on measured quality, latency and cost.

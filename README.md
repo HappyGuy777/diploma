@@ -52,7 +52,7 @@ Working hypotheses are listed in `docs/evaluation.md`. Be careful with wording: 
 ### Contribution (planned)
 
 1. A platform- and provider-independent memory core with five interchangeable strategies.
-2. **EGM / VEGM**: an event-graph memory over the conversation (events, typed links such as `supersedes`, provenance to source messages), plus a variant with raw session nodes.
+2. **EGM / VEGM**: an event-entity graph memory over the conversation (events linked to the people and projects they are about, typed links such as `supersedes`, validity intervals, provenance to source messages), plus a variant with raw session nodes. It is a lightweight, event-centred member of the temporal graph-memory family (closest related system: Zep / Graphiti, see `docs/related-work.md`); the contribution is the controlled comparison, not graph memory as such.
 3. A reproducible evaluation harness (planted facts, model switch, fixed budgets, ablation vectors / graph / both) and measured results.
 
 ## 2. Positioning and related work
@@ -186,8 +186,8 @@ What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `e
 | M1 | First model: neutral store, OpenAI-compatible adapter, bot answers with a real model | **Done, tested live with Groq (2026-12-12).** Orchestrator, queue, runs, settings, `!settings`/`!temperature` (45 tests). Needs provider keys and a real test in Mattermost |
 | M2 | Multiple models (3 hosted + local), `!model` switching | **Code done.** `!model` with switch events; 3 hosted models configured; Ollama entry prepared (disabled). Needs a live test |
 | M3 | Cost: token and cost tracking, budgets, notifications | **Code done.** Daily request/token quotas per model, token/USD limits per chat, warnings, `!usage` `!tokens` `!requests` `!money` |
-| M4a | Embeddings + S3 vector retrieval; session builder | Not started |
-| M4b | Event extraction + S4 EGM | Not started |
+| M4a | Embeddings + S3 vector retrieval; session builder | **Started 2026-12-13:** message authors stored (migration 5). Next: memory interface, embeddings, S3 |
+| M4b | Event and entity extraction + S4 EGM (event-entity graph, design in `docs/memory-strategies.md` §5) | Not started |
 | M4c | S5 VEGM + packing rules; S2 summary if time allows | Not started |
 | M5 | Evaluation harness, experiments, human pilot | Not started |
 | M6 | Feature freeze, thesis writing, demo rehearsal | Not started |
@@ -198,7 +198,7 @@ What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `e
 1. Student: review and commit the branch, merge it, push and check that CI is green.
 2. Live test, remaining: fill the S1 budget with long answers and watch `!memory` drop the oldest messages, then ask for a dropped fact; `!usage`; OpenRouter and Ollama models.
 3. Decide the `MemoryStrategy` / `Embedder` / `EventExtractor` interfaces (Proposed in `docs/decisions.md`), then M4a: embeddings, S3 vector retrieval, session builder.
-4. Supervisor: tell them about the event-graph focus, ask about the AI-assistance policy and the hand-in/defense dates.
+4. Supervisor: tell them about the event-graph focus (now an event-entity graph, with Zep / Graphiti as the closest related system), ask about the AI-assistance policy and the hand-in/defense dates. Before that, read the Zep paper and the Graphiti README and correct the comparison in `docs/related-work.md` before citing it.
 5. Describe the "special system prompts" idea.
 
 **Schedule note (2026-12-08):** the plan in section 8 has M4a in December; the research core (S3-S5, harness) has not started yet, so M4a is now the priority.

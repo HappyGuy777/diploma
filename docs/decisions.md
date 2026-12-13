@@ -70,12 +70,33 @@ Format: date, decision, why, alternatives considered.
 - **Every CHANGELOG entry names a version**, and `bot/package.json` is bumped with it (feature: middle number, fix: last number); enforced by `npm run check:docs`. Started at v1.1.0.
 - Work stays on branch `sync-desktop-m2-m3` (student's choice).
 
+## 2026-12-13 - Zep / Graphiti and the event-entity graph (decided by the student)
+- **Keep our own EGM / VEGM; do not replace S4 with Zep / Graphiti.** Why: Graphiti's own search and fact formatting would add a hidden difference to the S3/S4/S5 ablation (same reason as one shared packer); it needs Python and a graph database; it makes several LLM calls per message, which hits free-tier rate limits; and the contribution would shrink to "ran an existing system". It is cited as the closest related system (`docs/related-work.md`). Alternative considered: Graphiti as S4.
+- **Validity intervals on events** (`valid_from` / `valid_to`), taken from Graphiti. "Current / superseded" is derived from `valid_to`. Why: the graph can also answer what a value was before.
+- **Event-entity graph (idea by the student):** events stay the main nodes; entity nodes `person` / `project` / `other`; edges `about` (extractor) and `said_by` (platform author); `supersedes` matches on entity + attribute. Why: "who said / what about X" questions for team chat; fewer wrong supersedes; a clearer difference from Graphiti's entity-centred design.
+- **Chat users are resolved through the platform:** the adapter gives a neutral author reference (`mattermost:<user_id>`, later `telegram:<id>`); the core keeps person entities with aliases and never sees platform ids. Other names and projects are resolved by the extractor, which must reuse existing entity ids. Cross-platform linking of one person is future work.
+- **Built in M4b**; M4a (embeddings, S3, session builder, interfaces) is unchanged. These are design decisions only; no code or schema change yet.
+
+## 2026-12-13 - message authors (approved by the student, start of M4a)
+- **Every user message stores its author** (migration 5: `messages.author_ref`, `messages.author_name`). Done now, before M4b, so new data already carries authors. The ref is `mattermost:<user_id>` (stable; usernames can change); the name is the username at that time, looked up once per user and cached while the bot runs. If the lookup fails, only the ref is stored and the reply is not blocked. Older rows stay NULL (author unknown; not back-filled). The author is **not sent to the model** yet, so answers are unchanged.
+- `handleMessage(conversationId, text, author?)`: the author is optional, so the eval harness can leave it out (or set simulated users later).
+
+## 2026-12-13 - M4a design (decided by the student)
+- **Memory interface: strategies select, one shared packer builds the prompt.** Each strategy returns memory items (messages, later events and sessions) with their source message ids and the reason they were picked; one packer adds the system prompt and the recency window and fits everything into the budget. Why: packing must not become a hidden difference between strategies; `!memory` can show why each item was chosen. Alternative: each strategy builds its own prompt (simpler, less fair).
+- **Embedding model: local, through Ollama**, fixed for the whole study (exact model chosen after checking current multilingual candidates). Why: free, no rate limits, data stays local, reproducible. Alternative: hosted free embedding API.
+- **Strategy per chat: default in `models.json` + `!strategy` command** (settings column, migration).
+- **Mattermost settings UI (buttons/menus instead of `!` commands, idea by the student): not in the MVP**, a polish item if time allows (`docs/future-work.md`). The commands stay either way; the harness uses text. Note: buttons/menus need Mattermost to call the bot back over HTTP, so the bot would need a small web endpoint.
+- **Roles for people (teacher, student, rector, ..., idea by the student):** taken from the Mattermost profile **Position** field, stored on the `person` entity with a validity interval (M4b), shown to the model only as a label ("ashot (student)"). Not stored per message now: the lookup can read it when M4b is built. Rules about whose statement wins by role are not part of the research question.
+
 ## Proposed, waiting for the student's decision
 - **Research design (from the 2026-12-08 review):** add a no-switch condition with the second model (A->A, B->B, A->B), so switch loss is not confused with model B being weaker.
 - **Research design:** automatically check that every planted fact appears in the simulated user's messages before a scenario is used.
 - **Research design:** calculate the number of model calls of the full experiment (including extraction) against free-tier daily quotas before M5.
 - **Research design:** the harness forces temperature 0 (the chat default in `models.json` is 0.7) and records it.
-- `MemoryStrategy`, `Embedder` and `EventExtractor` interfaces (draft in docs/architecture.md).
+- `EventExtractor` interface (M4b; draft in docs/architecture.md).
+- **Graphiti as an external reference point** (stretch, M5, only if time): a small run on a subset of scenarios, reported separately from the ablation. Cost: Python service and a graph database, about 1-2 weeks, many LLM calls.
+- **Keyword search (SQLite FTS5) next to vectors** for events and entity names.
+- **Multi-speaker scenarios** in the evaluation to test `said_by` / `about` (hypothesis H6 in `docs/evaluation.md`).
 - Retry with backoff on rate limits (429), honouring `Retry-After`.
 - Catch up on messages missed during a WebSocket reconnect.
 - An ESLint setup with security rules (adds dev dependencies).
@@ -84,7 +105,7 @@ Format: date, decision, why, alternatives considered.
 
 ## Pending
 - "Special system prompts" idea (student to describe); currently one system prompt in `models.json`.
-- Embedding model and extractor model.
+- Exact embedding model (local via Ollama, decided) and the extractor model.
 - Extraction timing (per message / per session close / batch).
 - Inactivity gap and size cap values.
-- Final edge types for the event graph (draft in docs/memory-strategies.md).
+- Final edge types for the event graph (draft in docs/memory-strategies.md, extended with entities on 2026-12-13).

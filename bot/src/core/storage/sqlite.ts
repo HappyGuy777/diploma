@@ -71,6 +71,12 @@ const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_messages_active ON messages (conversation_id, archived_at, id);
   ALTER TABLE conversation_settings ADD COLUMN delete_mode TEXT CHECK (delete_mode IN ('keep', 'delete'));
   `,
+  // 5: who wrote each user message (neutral ref like "mattermost:<user_id>" + name at that time).
+  //    Needed for `said_by` in the event-entity graph (S4). Old rows stay NULL = author unknown.
+  `
+  ALTER TABLE messages ADD COLUMN author_ref TEXT;
+  ALTER TABLE messages ADD COLUMN author_name TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
