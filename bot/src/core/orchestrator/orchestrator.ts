@@ -128,10 +128,25 @@ export class Orchestrator {
       error: null,
     });
 
+    // Memory maintenance in the background: embed the new messages. Not awaited, so the user
+    // never waits for it; failures are logged and retried with the next message (catch-up).
+    this.startIndexing(conversationId);
+
     // Check again with this call included: warn when a limit is close, or say that it is now reached
     const limitsAfter = this.checkDailyLimits(conversationId, activeModel);
     const notes = limitsAfter.allowed ? limitsAfter.warnings : [limitsAfter.blockedReason ?? ''];
     return notes.length > 0 ? `${replyText}\n\n_Note: ${notes.join(' ')}_` : replyText;
+  }
+
+  private startIndexing(conversationId: string): void {
+    const indexer = this.deps.indexer;
+    if (!indexer) return;
+    void indexer
+      .indexConversation(conversationId)
+      .then((result) => {
+        if (result.error) console.error(`Indexing ${conversationId} stopped: ${result.error}`);
+      })
+      .catch((err) => console.error(`Indexing ${conversationId} failed`, err));
   }
 
   private checkDailyLimits(conversationId: string, activeModel: AvailableModel): LimitCheckResult {

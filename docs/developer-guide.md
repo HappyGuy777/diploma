@@ -98,6 +98,15 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | `types.ts` | `ModelProvider` interface, `ChatMessage`, `GenerateOptions` (temperature, maxTokens, seed), `Usage`, `ProviderError` with HTTP status and a reason (`http`, `timeout`, `network`, `invalid_response`, `empty_response`, `reply_limit`). |
 | `openaiCompatible.ts` | Adapter for any OpenAI-compatible API (Groq, OpenRouter, Gemini's compatibility endpoint, Ollama). Plain `fetch`; the timeout covers the whole response; the API key is redacted from all error texts. |
 
+### `src/core/embeddings/` - vectors for S3-S5
+
+| File | What it does |
+|---|---|
+| `types.ts` | `Embedder` interface, `EmbeddingError` (reasons: too_long, unavailable, timeout, http, invalid_response), `cosineSimilarity()`. |
+| `ollama.ts` | `OllamaEmbedder`: `POST /api/embed` with `truncate: false` (too-long text is an error, never cut) and `num_ctx` + `num_batch` = `contextTokens` (both needed for bge-m3's 8192 tokens; Ollama's default is 2048). Checks the answer. |
+| `store.ts` | `SqliteEmbeddingStore`: messages still without a vector, save (skipped if the message was deleted meanwhile), mark too-long texts (`dims = 0`), load the vectors of a conversation's active messages. |
+| `indexer.ts` | `MessageIndexer`: catch-up indexing after each answer (background, one job per conversation): batches of 16, a too-long text is found and marked, every call recorded as a run (`kind = index`). |
+
 ### `src/core/memory/` - memory strategies and the shared packer
 
 | File | What it does |
@@ -156,6 +165,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | `mattermostAuthor.test.ts` | Mattermost user → neutral author (prefix, missing or long username) |
 | `storage.test.ts` | Settings, events and run stores, daily totals, cost formula, shared database, upgrades from old database versions |
 | `contextBuilder.test.ts` | Last-n selection, budget, errors, token estimate |
+| `embeddings.test.ts` | Ollama embedder against a fake server (request settings, error reasons), cosine similarity, vector storage and deletion, indexer (batches, too-long texts, Ollama down and catch-up, no double work) |
 | `memoryPacker.test.ts` | S1 selection; packer: recency window first, no duplicates, chronological order, stop at the first item that does not fit |
 | `openaiCompatible.test.ts` | Requests and responses against a fake server; optional settings; every error reason |
 | `queue.test.ts` | Order within a conversation, parallelism across conversations, errors |

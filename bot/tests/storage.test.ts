@@ -204,3 +204,34 @@ test('a version-4 database is upgraded: old messages keep working with an unknow
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a version-6 database is upgraded to embeddings (migration 7): messages kept, the delete trigger works', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-db-'));
+  const path = join(dir, 'v6.db');
+  try {
+    // Exactly the schema up to migration 6, with one message, as the live bot database had it
+    const v6 = new DatabaseSync(path);
+    v6.exec(`
+      CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, model_id TEXT, created_at TEXT NOT NULL, archived_at TEXT,
+        author_ref TEXT, author_name TEXT);
+      CREATE TABLE conversation_settings (conversation_id TEXT PRIMARY KEY, model_id TEXT, temperature REAL,
+        updated_at TEXT NOT NULL, delete_mode TEXT, strategy_id TEXT);
+      INSERT INTO messages (conversation_id, role, content, created_at) VALUES ('c1', 'user', 'old', '2026-12-13T08:00:00.000Z');
+      PRAGMA user_version = 6;
+    `);
+    v6.close();
+
+    const db = openDatabase(path);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION);
+    const store = new SqliteConversationStore(db);
+    const [old] = store.getMessages('c1');
+    assert.equal(old?.content, 'old');
+    db.prepare("INSERT INTO embeddings VALUES ('message', ?, 'bge-m3', 1, ?, 't')").run(old!.id, new Uint8Array(4));
+    store.clear('c1'); // deleting the message deletes its vector (trigger)
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM embeddings').get() as { n: number }).n, 0);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

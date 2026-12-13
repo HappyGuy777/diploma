@@ -82,6 +82,26 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE conversation_settings ADD COLUMN strategy_id TEXT;
   `,
+  // 7: embeddings (vectors) of stored items, for S3-S5. Derived data: can be rebuilt from the messages.
+  //    One row per item and embedding model (vectors of different models are never compared).
+  //    vector = 32-bit floats as bytes; dims = 0 marks a text that was too long to embed (skipped, not retried).
+  //    The trigger deletes a message's vector together with the message (`!new` in delete mode), so no
+  //    derived copy of deleted text stays behind.
+  `
+  CREATE TABLE IF NOT EXISTS embeddings (
+    item_kind TEXT NOT NULL CHECK (item_kind IN ('message', 'session', 'event', 'entity')),
+    item_id INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    dims INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (item_kind, item_id, model)
+  );
+  CREATE TRIGGER IF NOT EXISTS delete_message_embeddings AFTER DELETE ON messages
+  BEGIN
+    DELETE FROM embeddings WHERE item_kind = 'message' AND item_id = OLD.id;
+  END;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

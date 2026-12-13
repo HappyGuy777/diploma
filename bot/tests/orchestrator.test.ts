@@ -7,6 +7,8 @@ import { SqliteEventStore } from '../src/core/conversation/events.js';
 import { SqliteRunStore } from '../src/core/usage/runs.js';
 import { ModelRegistry, type ModelConfig, type ModelsConfig } from '../src/core/models/registry.js';
 import { Orchestrator } from '../src/core/orchestrator/orchestrator.js';
+import { MessageIndexer } from '../src/core/embeddings/indexer.js';
+import { SqliteEmbeddingStore } from '../src/core/embeddings/store.js';
 import type { ConversationLimits } from '../src/core/usage/limits.js';
 import { ProviderError, type ChatMessage, type GenerateOptions, type ModelProvider } from '../src/core/providers/types.js';
 
@@ -50,6 +52,7 @@ interface SetupOptions {
   now?: Date;
   defaultDeleteMode?: 'keep' | 'delete';
   memory?: { defaultStrategy: string; recentWindow: number };
+  indexer?: (deps: { db: ReturnType<typeof openDatabase>; runs: SqliteRunStore }) => MessageIndexer;
 }
 
 // Builds an orchestrator with an in-memory database and fake models
@@ -60,6 +63,7 @@ function setup(options: SetupOptions = {}) {
     defaultDeleteMode: options.defaultDeleteMode ?? 'keep',
     systemPrompt: 'You are a test assistant.',
     memory: options.memory ?? { defaultStrategy: 'last-n', recentWindow: 4 },
+    embedding: null,
     limits: options.limits ?? NO_LIMITS,
     providers: { hosted: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },
     models: options.models ?? [
@@ -93,6 +97,7 @@ function setup(options: SetupOptions = {}) {
     defaultDeleteMode: modelsConfig.defaultDeleteMode,
     limits: modelsConfig.limits,
     memory: modelsConfig.memory,
+    ...(options.indexer ? { indexer: options.indexer({ db, runs }) } : {}),
     botVersion: '9.9.9',
     clock,
   });
@@ -610,4 +615,57 @@ test('regression: S0 always sends the question, even if the code sets recentWind
   await orchestrator.handleMessage('c1', 'first');
   await orchestrator.handleMessage('c1', 'my question');
   assert.deepEqual(fake('model-a').calls.at(-1)?.messages.map((m) => m.content), ['You are a test assistant.', 'my question']);
+});
+
+// ---------- embeddings in the background ----------
+
+test('after an answer the new messages are embedded in the background; the reply does not wait for it', async () => {
+  let release: () => void = () => undefined;
+  const embedderReady = new Promise<void>((resolve) => (release = resolve));
+  const embedded: string[][] = [];
+  let indexer: MessageIndexer | undefined;
+  const { orchestrator, db } = setup({
+    indexer: ({ db, runs }) => {
+      indexer = new MessageIndexer({
+        embedder: {
+          modelId: 'bge-m3',
+          async embed(texts) {
+            await embedderReady; // a slow embedding model
+            embedded.push(texts);
+            return { vectors: texts.map(() => Float32Array.from([1, 0])), inputTokens: 1 };
+          },
+        },
+        store: new SqliteEmbeddingStore(db),
+        runs,
+        tokenCounter: { count: (t) => t.length },
+      });
+      return indexer;
+    },
+  });
+
+  // The reply comes back while the embedding model is still "working"
+  assert.equal(await orchestrator.handleMessage('c1', 'Hello'), 'reply from model-a');
+  assert.deepEqual(embedded, []);
+
+  release();
+  await indexer!.indexConversation('c1'); // waits behind the running background job, then finds nothing new
+  assert.deepEqual(embedded, [['Hello', 'reply from model-a']]);
+  const index = db.prepare("SELECT COUNT(*) AS n FROM embeddings").get() as { n: number };
+  assert.equal(index.n, 2);
+});
+
+test('commands do not start embedding (nothing new is stored)', async () => {
+  let calls = 0;
+  const { orchestrator } = setup({
+    indexer: ({ db, runs }) =>
+      new MessageIndexer({
+        embedder: { modelId: 'bge-m3', embed: async (texts) => { calls++; return { vectors: texts.map(() => Float32Array.from([1])), inputTokens: 1 }; } },
+        store: new SqliteEmbeddingStore(db),
+        runs,
+        tokenCounter: { count: (t) => t.length },
+      }),
+  });
+  await orchestrator.handleMessage('c1', '!settings');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 0);
 });

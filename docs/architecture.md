@@ -39,7 +39,7 @@ Two external systems (Mattermost, model providers) are connected through **adapt
 | Conversation store | Save and load neutral messages | Change stored messages | Done, 5 tests |
 | Model registry / router (`core/models/registry.ts`) | Usable models from `models.json` + keys; active model per conversation (settings); switches recorded as events | Hard-code model names or prices | Done |
 | Memory strategies | Choose context items for a question (S1-S5) | Call a provider directly (use injected interfaces) | `MemoryStrategy` interface + shared packer done (`core/memory/`); S1 done |
-| Memory indexer | Build derived indexes after messages arrive: sessions, embeddings, events and edges | Block the reply to the user | Not started |
+| Memory indexer | Build derived indexes after messages arrive: sessions, embeddings, events and edges | Block the reply to the user | Message embeddings done (`core/embeddings/`, v1.4.0); sessions, events later |
 | Context builder | Pack system prompt + selected items + recency window into the token budget | Exceed the budget | Done for S1, 7 tests |
 | Token counter | Estimate tokens before sending | Be trusted without calibration | Placeholder heuristic |
 | Provider adapters | Neutral messages → provider API → text + usage; temperature, max tokens, seed | Make access or budget decisions | OpenAI-compatible done and wired |
@@ -137,7 +137,7 @@ question
 | `entities` | id, conversation_id, type (`person`/`project`/`other`), name, created_at | Planned (S4) |
 | `entity_aliases` | entity_id, alias (normalised name or neutral author ref such as `mattermost:<user_id>`) | Planned (S4) |
 | `edges` | from_kind, from_id, type, to_kind, to_id (types include `about`, `said_by`) | Planned (S4, S5) |
-| `embeddings` | item_kind (`message`/`session`/`event`/`entity`), item_id, model, dims, vector (BLOB) | Planned (S3) |
+| `embeddings` | item_kind (`message`/`session`/`event`/`entity`), item_id, model, dims (0 = too long, skipped), vector (BLOB, 32-bit floats), created_at; a trigger deletes a message's vector with the message | Exists (migration 7); filled for messages |
 | `pinned_facts` | id, conversation_id, text, source_message_id | Optional |
 
 At diploma scale (thousands of items) vector similarity can be computed in TypeScript over vectors loaded from SQLite. A SQLite vector extension can be considered later only if measurements show a need and it works with `node:sqlite` (not verified).

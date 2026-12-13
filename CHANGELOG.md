@@ -3,6 +3,31 @@
 All changes to the project, newest first. Each entry: what changed, why, and which files.
 From v1.1.0 on, every entry heading names the bot version (`"version"` in `bot/package.json`), which `!start` / `!help` show; `npm run check:docs` fails if the newest entry and `bot/package.json` disagree. New feature: raise the middle number (1.1.0 -> 1.2.0); fix only: raise the last number (1.1.0 -> 1.1.1).
 
+## 2026-12-13 - v1.4.0 - Local embeddings (Ollama, bge-m3) and background indexing of messages
+
+**Why:** M4a: S3 (vector retrieval) needs a vector for every stored message. Decided: local Ollama with bge-m3, fixed for the whole study.
+
+**Added**
+- `bot/src/core/embeddings/`: `Embedder` interface and `cosineSimilarity` (`types.ts`); `OllamaEmbedder` (`ollama.ts`); `SqliteEmbeddingStore` (`store.ts`); `MessageIndexer` (`indexer.ts`).
+- Migration 7: `embeddings` table (32-bit float vectors; `dims = 0` = too long, skipped) and a trigger that deletes a message's vector with the message.
+- After every answer, the conversation's messages without a vector are embedded in the background (the reply never waits); each call is recorded as a run with `kind = index`, `strategy = index:message-embeddings`, cost 0.
+- Optional `embedding` block in `models.json` (`enabled`, `baseUrl`, `model`, `contextTokens`, `timeoutMs`); the bot prints at start whether embeddings work.
+- Backfill at start: conversations with messages that have no vector yet (old databases, idle chats) are embedded in the background.
+- 19 tests (`embeddings.test.ts`, `models.test.ts`, `orchestrator.test.ts`, `storage.test.ts`). Total 153.
+
+**Fixed (independent review):**
+- Embedding runs were counted as replies in `!usage` and toward the per-chat daily token limit; a long chat's backlog could have blocked the user. Limits and usage commands now count answers only (`kind = 'answer'`); maintenance runs stay in the `runs` table for the analysis.
+- A batch that timed out or failed oddly was retried whole on every message, so one problem message could block a chat's indexing; such batches are now split into single messages (Ollama unreachable still stops at once).
+- Calls while a job is waiting now share it (no pile-up of slow retries while Ollama hangs).
+- Old and idle chats were never embedded: backfill at start.
+- Upgrade test for migration 7 (version-6 database, delete trigger); a damaged vector row is ignored; the startup check no longer delays the bot's start; a warning if the embedding server is not on this machine.
+
+**Checked live against the local Ollama (2026-12-13, 0.40.22, bge-m3):** 1024 dimensions, vectors of length 1; by default Ollama cuts input silently to 2048 tokens; `num_ctx` alone does not lift that, `num_ctx` + `num_batch` = 8192 does (4002 tokens embedded); with `truncate: false` a 9000-word text gives an error (`too_long`). Similarity of "What is my budget?" to "My budget is 500" 0.815, to "Name one color." 0.435. First call about 1.7 s (model loading), then about 0.1 s.
+
+**Not verified:** the bot with indexing running live in Mattermost.
+
+**Security checklist:** new stored data: vectors of active messages (derived; computed locally; deleted with the message by a trigger; archived messages not embedded). No user text reaches a URL or SQL outside prepared statements. No new secrets or npm dependencies; new local service: Ollama.
+
 ## 2026-12-13 - v1.3.0 - `!strategy` command, S0 (no memory), memory settings in models.json
 
 **Why:** M4a decision (2026-12-13): each chat can choose its memory strategy, for live demos and so the evaluation harness can set it per run. S0 (no memory) is the lower baseline of the study and gives `!strategy` a second choice until S3 exists.

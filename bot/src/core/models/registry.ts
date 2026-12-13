@@ -3,6 +3,7 @@ import type { ModelProvider } from '../providers/types.js';
 import type { ConversationLimits } from '../usage/limits.js';
 import type { DeleteMode } from '../conversation/settings.js';
 import type { MemoryConfig } from '../memory/registry.js';
+import type { EmbeddingConfig } from '../embeddings/ollama.js';
 
 // Shapes of models.json. Validation happens in src/config.ts; the core gets plain objects.
 
@@ -33,6 +34,7 @@ export interface ModelsConfig {
   systemPrompt: string;
   limits: ConversationLimits;
   memory: MemoryConfig; // default memory strategy and recency window
+  embedding: EmbeddingConfig | null; // local embedding model (Ollama); null = no embeddings (S3-S5 unavailable)
   providers: Record<string, ProviderConfig>;
   models: ModelConfig[];
 }

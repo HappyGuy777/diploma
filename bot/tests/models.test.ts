@@ -109,3 +109,13 @@ test('the memory block is optional, and defaultStrategy and recentWindow are che
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: 0 } }), /from 1 to 50/); // the question must fit
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: 'last-n' }), /memory/);
 });
+
+test('the embedding block is optional and checked', () => {
+  assert.equal(parseModelsConfig(validConfig()).embedding, null);
+  const embedding = { baseUrl: 'http://localhost:11434', model: 'bge-m3', contextTokens: 8192 };
+  assert.deepEqual(parseModelsConfig({ ...validConfig(), embedding }).embedding, { ...embedding, enabled: true, timeoutMs: 30000 });
+  assert.equal(parseModelsConfig({ ...validConfig(), embedding: { ...embedding, enabled: false } }).embedding?.enabled, false);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), embedding: { ...embedding, baseUrl: 'localhost:11434' } }), /baseUrl/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), embedding: { ...embedding, contextTokens: 0 } }), /contextTokens/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), embedding: { ...embedding, model: '' } }), /model/);
+});

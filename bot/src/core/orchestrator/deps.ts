@@ -4,6 +4,7 @@ import type { DeleteMode, SettingsStore } from '../conversation/settings.js';
 import type { ConversationStore } from '../conversation/store.js';
 import { createStrategies, DEFAULT_MEMORY_CONFIG, findStrategy, type MemoryConfig } from '../memory/registry.js';
 import type { MemoryStrategy } from '../memory/types.js';
+import type { MessageIndexer } from '../embeddings/indexer.js';
 import type { AvailableModel, ModelRegistry } from '../models/registry.js';
 import type { ConversationLimits } from '../usage/limits.js';
 import type { RunStore } from '../usage/runs.js';
@@ -23,6 +24,7 @@ export interface OrchestratorDeps {
   limits: ConversationLimits;
   memory?: MemoryConfig; // default strategy and recency window (models.json); built-in defaults if missing
   strategies?: MemoryStrategy[]; // available strategies; createStrategies() if missing
+  indexer?: MessageIndexer; // embeds new messages after each answer (background); missing = no embeddings
   botVersion?: string; // shown by !start / !help (from bot/package.json)
   clock?: () => Date; // current date and time (daily limits), replaceable in tests
   timer?: () => number; // milliseconds for measuring latency, replaceable in tests

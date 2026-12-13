@@ -12,6 +12,7 @@
 | Node.js 22 or newer | Runs the bot (`node:sqlite` needs 22+) | `node --version` |
 | git | Gets the code | `git --version` |
 | At least one AI provider key | So the bot can answer | see section 4 |
+| Ollama with `bge-m3` (optional; needed for S3-S5) | Local embedding model: turns messages into vectors | `curl -s http://localhost:11434/api/version` and `ollama list` shows `bge-m3` |
 
 Keep the project inside the Ubuntu file system (for example `~/diploma`), not under `/mnt/c/...`. It is much faster there.
 
@@ -69,11 +70,15 @@ OPENROUTER_API_KEY=<your OpenRouter key, optional>
 
 Never commit `.env` and never paste keys into chats or screenshots. If a key leaks, revoke it and create a new one.
 
+### Embeddings (Ollama, optional)
+
+Install once, as one line (needs `zstd`): `sudo apt-get update && sudo apt-get install -y zstd && curl -fsSL https://ollama.com/install.sh | sh && ollama pull bge-m3`. With systemd in WSL, Ollama runs as a background service; otherwise start it with `ollama serve`. The `embedding` block in `bot/models.json` points to it (`baseUrl`, `model`, `contextTokens` 8192, `timeoutMs`); set `"enabled": false` to turn embeddings off. Without Ollama the bot still answers; messages are embedded later, once Ollama runs.
+
 ## 6. Check and run
 
 ```
 npm run typecheck            # expect no output (no errors)
-npm test                     # expect: # fail 0 (about 104 tests)
+npm test                     # expect: # fail 0 (about 153 tests)
 npm run dev                  # starts the bot; restarts when files change
 ```
 
@@ -84,10 +89,12 @@ Logged in as memory-bot (...)
 Models available: groq-gpt-oss-20b, groq-qwen3.8-27b; default: groq-gpt-oss-20b
 Model not available: openrouter-gemma-4-31b (OPENROUTER_API_KEY is not set)
 Model not available: gemini-flash (disabled in models.json)
+Embeddings: bge-m3 at http://localhost:11434 (1024 dimensions)
 WebSocket connected
+Embeddings backfill: 30 message(s) in 1 conversation(s)     (only when old messages had no vector yet)
 ```
 
-`node:sqlite` prints an "experimental" warning. That is expected.
+`node:sqlite` prints an "experimental" warning. That is expected. If it says `Embeddings not available: ... could not be reached`, Ollama is not running (`sudo systemctl start ollama`).
 
 ## 7. Use it
 

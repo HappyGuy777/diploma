@@ -6,6 +6,13 @@
     "defaultStrategy": "last-n",
     "recentWindow": 4
   },
+  "embedding": {
+    "enabled": true,
+    "baseUrl": "http://localhost:11434",
+    "model": "bge-m3",
+    "contextTokens": 8192,
+    "timeoutMs": 30000
+  },
   "systemPrompt": "You are a helpful assistant in a team chat. Answer clearly and concisely. Reply in the language of the user's latest message. If you are not sure about something said earlier in the conversation, say so instead of guessing.",
   "limits": {
     "tokensPerDayPerConversation": 200000,

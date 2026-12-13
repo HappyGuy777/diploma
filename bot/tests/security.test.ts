@@ -49,6 +49,7 @@ function setupWithRecordingProvider() {
   const config: ModelsConfig = {
     defaultModel: 'm', defaultTemperature: 0.7, defaultDeleteMode: 'keep', systemPrompt: 'Real system prompt.',
     memory: { defaultStrategy: 'last-n', recentWindow: 4 },
+    embedding: null,
     limits: { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 },
     providers: { local: { baseUrl: 'http://x', apiKeyEnv: null } },
     models: [{ id: 'm', provider: 'local', model: 'm', contextTokens: 4000, maxOutputTokens: 500, inputPricePerMTok: 0, outputPricePerMTok: 0, enabled: true, requestsPerDay: null, tokensPerDay: null }],

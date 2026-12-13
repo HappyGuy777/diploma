@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { ModelConfig, ModelsConfig, ProviderConfig } from './core/models/registry.js';
 import type { ConversationLimits } from './core/usage/limits.js';
 import { DEFAULT_MEMORY_CONFIG, STRATEGY_IDS, type MemoryConfig } from './core/memory/registry.js';
+import type { EmbeddingConfig } from './core/embeddings/ollama.js';
 
 // ---------- models.json loading with clear error messages ----------
 
@@ -48,6 +49,21 @@ function parseMemory(raw: unknown): MemoryConfig {
     throw new Error(`${where}: "recentWindow" must be a whole number from 1 to 50`);
   }
   return { defaultStrategy, recentWindow };
+}
+
+// Optional "embedding" block (local Ollama). Missing = no embeddings.
+function parseEmbedding(raw: unknown): EmbeddingConfig | null {
+  if (raw === undefined) return null;
+  const where = 'models.json "embedding"';
+  if (!isObject(raw)) throw new Error(`${where} must be an object`);
+  const enabled = raw['enabled'] ?? true;
+  if (typeof enabled !== 'boolean') throw new Error(`${where}: "enabled" must be true or false`);
+  const baseUrl = readString(raw, 'baseUrl', where);
+  if (!/^https?:\/\//.test(baseUrl)) throw new Error(`${where}: "baseUrl" must start with http:// or https://`);
+  const contextTokens = readNumber(raw, 'contextTokens', where, 1);
+  const timeoutMs = raw['timeoutMs'] === undefined ? 30_000 : readNumber(raw, 'timeoutMs', where, 1000);
+  if (!Number.isInteger(contextTokens)) throw new Error(`${where}: "contextTokens" must be a whole number`);
+  return { enabled, baseUrl, model: readString(raw, 'model', where), contextTokens, timeoutMs };
 }
 
 function parseLimits(raw: unknown): ConversationLimits {
@@ -142,6 +158,7 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
     systemPrompt: readString(raw, 'systemPrompt', where),
     limits: parseLimits(raw['limits']),
     memory: parseMemory(raw['memory']),
+    embedding: parseEmbedding(raw['embedding']),
     providers,
     models,
   };

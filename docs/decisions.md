@@ -89,7 +89,15 @@ Format: date, decision, why, alternatives considered.
 - **Mattermost settings UI (buttons/menus instead of `!` commands, idea by the student): not in the MVP**, a polish item if time allows (`docs/future-work.md`). The commands stay either way; the harness uses text. Note: buttons/menus need Mattermost to call the bot back over HTTP, so the bot would need a small web endpoint.
 - **Roles for people (teacher, student, rector, ..., idea by the student):** taken from the Mattermost profile **Position** field, stored on the `person` entity with a validity interval (M4b), shown to the model only as a label ("ashot (student)"). Not stored per message now: the lookup can read it when M4b is built. Rules about whose statement wins by role are not part of the research question.
 
+## 2026-12-13 - embeddings (M4a, approved by the student)
+- **Embedding model: `bge-m3` through local Ollama** (1024 dimensions, input up to 8192 tokens, "100+ languages"). Checked live: «Բյուջեն 500 է» vs "The budget is 500" similarity 0.937 vs 0.503 for an unrelated sentence (sanity check, not research data).
+- **Never cut text silently:** Ollama by default truncates long input (to 2048 tokens on 0.40.22). We send `truncate: false` and `num_ctx` + `num_batch` = 8192; a longer text is an error, marked (`dims = 0`) and skipped, never retried. Alternative: chunking long messages (later, if it happens in practice).
+- **Indexing runs in the background after every answer, for every chat, whatever its strategy, plus a backfill of all chats at start.** Why: switching a chat to S3 later works at once; the maintenance cost is recorded per conversation as runs with `kind = index`. "Catch-up" design: whatever is missing is embedded next time (Ollama down, restart). Archived messages are not embedded.
+- **Vectors are derived data:** stored in SQLite (`embeddings`, migration 7), deleted together with their message by a trigger.
+
 ## Proposed, waiting for the student's decision
+- **Daily limits and `!usage` count answers only (applied in v1.4.0 after the review; student to confirm).** Why: the first message after the upgrade embeds a long chat's whole backlog, which could push it over `tokensPerDayPerConversation` and block the user for background work. Maintenance runs (`kind = index`) stay in the `runs` table for the research analysis (H4). Open: when maintenance costs money (hosted extractor, M4b), it may need its own limit or count toward the USD limit; a separate "maintenance" line in `!usage` is possible.
+- **Vectors of sessions and events (S4/S5) need their own cleanup** when their source messages are deleted; the v1.4.0 trigger covers message vectors only.
 - **Research design (from the 2026-12-08 review):** add a no-switch condition with the second model (A->A, B->B, A->B), so switch loss is not confused with model B being weaker.
 - **Research design:** automatically check that every planted fact appears in the simulated user's messages before a scenario is used.
 - **Research design:** calculate the number of model calls of the full experiment (including extraction) against free-tier daily quotas before M5.
@@ -107,7 +115,7 @@ Format: date, decision, why, alternatives considered.
 
 ## Pending
 - "Special system prompts" idea (student to describe); currently one system prompt in `models.json`.
-- Exact embedding model (local via Ollama, decided) and the extractor model.
+- The extractor model (embedding model decided: bge-m3).
 - Extraction timing (per message / per session close / batch).
 - Inactivity gap and size cap values.
 - Final edge types for the event graph (draft in docs/memory-strategies.md, extended with entities on 2026-12-13).
