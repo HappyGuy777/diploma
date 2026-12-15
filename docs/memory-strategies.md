@@ -36,7 +36,9 @@ Cheap variant: a session node's optional summary (S5) can serve as the summary, 
 
 ## 4. S3 - Vector retrieval
 
-Every message gets an embedding (fixed embedding model). For a question: embed it, compute similarity with all message embeddings of the conversation, take top-k, pack them in chronological order.
+**Implemented in v1.5.0** (`bot/src/core/memory/vector.ts`). Every message gets an embedding (bge-m3 through local Ollama, fixed for the study). For a question: embed it, compute cosine similarity with the embeddings of the conversation's messages **outside the recency window**, take the top k (default 8, `memory.topK`) as single messages, most similar first; the shared packer adds them after the window and sends everything in chronological order. If the embedding server is down, only the recency window is sent and the run is marked `vector:fallback`. `!memory -a <question>` shows the full ranking with scores.
+
+Known weakness of single messages: short replies ("yes", "the second one") have little meaning of their own and are rarely found.
 
 Expected weakness: for updated facts it finds both the old and the new value (both are similar to the question) and has no notion of which is current.
 
@@ -148,8 +150,8 @@ Sessions are stored as database rows, not as separate files.
 |---|---|---|
 | Extraction timing | after every message / batch every N messages / at session close | At session close (cheaper; matches S5); compare with per-message if time allows |
 | Extractor model | active chat model / fixed model | Fixed cheap or local model (removes a confounder) |
-| Embedding model | local (Ollama) / hosted | Local, fixed for all experiments (verify availability and quality) |
-| top-k and hop depth | k = 3-10, hops = 1-2 | Start k = 5, hops = 1; tune on a separate dev set, not on test scenarios |
+| Embedding model | local (Ollama) / hosted | **Decided:** bge-m3 through local Ollama, fixed for all experiments (v1.4.0) |
+| top-k and hop depth | k = 3-10, hops = 1-2 | **S3: k = 8** (student, 2026-12-13, `memory.topK`); hops = 1 for S4; tune on a separate dev set, not on test scenarios |
 | Inactivity gap and size cap | minutes / tokens | Start with values from pilot data; record as config |
 | Summary in session nodes | yes / no | Optional; enables cheap S2 |
 | Entity types | person/project/other / richer types | Keep three for the first version |
@@ -159,7 +161,7 @@ Sessions are stored as database rows, not as separate files.
 ## 8. Implementation order
 
 1. S1 last-N - done.
-2. S3 vector retrieval - builds the embedding infrastructure.
+2. S3 vector retrieval - done (embeddings v1.4.0, retrieval v1.5.0).
 3. S4 EGM - adds extraction and the graph.
 4. S5 VEGM - connects 2 and 3 (small step at that point).
 5. S2 summary - cheap, last or as a session-node variant.

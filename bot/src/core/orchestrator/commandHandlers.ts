@@ -1,6 +1,6 @@
 import { startOfUtcDay } from '../usage/limits.js';
 import { moneyReport, requestsReport, tokensReport, usageReport, type UsageReportInput } from '../usage/report.js';
-import { COMMANDS_TEXT, type ParsedCommand } from './commands.js';
+import { COMMANDS_TEXT, parseMemoryArguments, type ParsedCommand } from './commands.js';
 import {
   availableStrategies,
   memoryConfig,
@@ -10,8 +10,8 @@ import {
   resolveTemperature,
   type OrchestratorDeps,
 } from './deps.js';
-import { memoryPreviewText } from './memory.js';
-import { findStrategy } from '../memory/registry.js';
+import { MEMORY_HELP_TEXT, memoryPreviewText } from './memory.js';
+import { EMBEDDING_STRATEGY_NAMES, findStrategy } from '../memory/registry.js';
 
 const MIN_TEMPERATURE = 0;
 const MAX_TEMPERATURE = 2;
@@ -25,7 +25,7 @@ export class CommandHandlers {
       case 'commands':
         return `Bot version ${this.deps.botVersion ?? 'unknown'}\n\n${COMMANDS_TEXT}`;
       case 'memory':
-        return memoryPreviewText(this.deps, conversationId);
+        return this.memoryCommand(conversationId, command.rawArgument);
       case 'new':
         return this.newConversation(conversationId);
       case 'deletemode':
@@ -170,6 +170,18 @@ export class CommandHandlers {
     ].join('\n');
   }
 
+  // ---------- !memory ----------
+
+  private memoryCommand(conversationId: string, rawArgument: string): Promise<string> | string {
+    const parsed = parseMemoryArguments(rawArgument);
+    if ('error' in parsed) return `${parsed.error}\n\n${MEMORY_HELP_TEXT}`;
+    if (parsed.help) return MEMORY_HELP_TEXT;
+    return memoryPreviewText(this.deps, conversationId, {
+      ...(parsed.question !== undefined ? { question: parsed.question } : {}),
+      ...(parsed.all ? { all: true } : {}),
+    });
+  }
+
   // ---------- !strategy ----------
 
   private strategyCommand(conversationId: string, argument: string): string {
@@ -181,7 +193,12 @@ export class CommandHandlers {
     if (!wantsDefault && !requested) {
       // The user's text is echoed back: no backticks (cannot break the formatting), short
       const shown = argument.replace(/`/g, "'").slice(0, 40);
-      return `Unknown memory strategy \`${shown}\`.\n\n${this.strategyList(conversationId)}`;
+      // A strategy that exists but needs a service this setup does not have (S3 needs embeddings)
+      const needsEmbeddings = EMBEDDING_STRATEGY_NAMES.includes(argument.trim().toLowerCase());
+      const why = needsEmbeddings
+        ? `Memory strategy \`${shown}\` is not available: it needs embeddings (an enabled "embedding" block in models.json).`
+        : `Unknown memory strategy \`${shown}\`.`;
+      return `${why}\n\n${this.strategyList(conversationId)}`;
     }
 
     // Saving null means "follow the default", like !model default

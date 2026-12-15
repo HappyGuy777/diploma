@@ -19,6 +19,7 @@ export interface ParsedCommand {
   name: CommandName | 'unknown';
   rawName: string; // what the user typed after "!", lowercased (for the "unknown command" reply)
   argument: string; // everything after the command word, trimmed ('' if nothing)
+  rawArgument: string; // the same with the user's own spacing and line breaks (for `!memory <question>`)
 }
 
 const KNOWN_COMMANDS: readonly CommandName[] = [
@@ -59,6 +60,7 @@ export function parseCommand(text: string): ParsedCommand | null {
     name: aliasTarget ?? (isKnown ? (rawName as CommandName) : 'unknown'),
     rawName,
     argument: rest.join(' ').trim(),
+    rawArgument: trimmedText.slice(1 + firstWord.length).trim(),
   };
 }
 
@@ -67,7 +69,7 @@ export const COMMANDS_TEXT = [
   '- `!commands` (or `!help`, `!start`) - bot version and this list',
   '- `!new` - start a new conversation; the old messages are archived or deleted (see `!deletemode`)',
   '- `!deletemode` - show what `!new` does; `!deletemode keep` archives old messages (kept for research, never sent to the model), `!deletemode delete` deletes them',
-  '- `!memory` - read-only preview: which stored messages the next answer would receive (memory strategy, tokens, what no longer fits)',
+  '- `!memory` - read-only preview: which stored messages the next answer would receive (memory strategy, tokens, what no longer fits); `!memory <question>` previews it for a question, `!memory -a <question>` also shows every ranked candidate, `!memory -h` explains the options',
   '- `!strategy` - list memory strategies; `!strategy <name>` (e.g. `!strategy none` or `!strategy S1`) switches this chat; `!strategy default` resets',
   '- `!settings` - current model, temperature, memory strategy, system prompt',
   '- `!temperature` - show it; `!temperature 0.3` sets it (0 to 2); `!temperature default` resets it',
@@ -77,3 +79,32 @@ export const COMMANDS_TEXT = [
   '- `!requests` - requests per model today against the daily quotas',
   '- `!money` - cost today and in total',
 ].join('\n');
+
+// `!memory` options, Linux style: `-a`/`--all`, `-h`/`--help`, `--` ends the options.
+// Everything after the options is the question, kept exactly as typed (line breaks too), so the
+// preview embeds the same text as the real message would. Phone keyboards often turn "--" into
+// a dash ("—" or "–"): "—all", "—help" and a lone "—" count as their "--" forms; any other word
+// starting with such a dash is the start of the question.
+export type MemoryArguments = { help: boolean; all: boolean; question?: string } | { error: string };
+
+export function parseMemoryArguments(rawArgument: string): MemoryArguments {
+  let all = false;
+  let help = false;
+  let rest = rawArgument.trim();
+  for (;;) {
+    const word = /^\S+/.exec(rest)?.[0];
+    if (word === undefined) break;
+    const dashed = /^[—–]/.test(word) ? `--${word.slice(1)}` : word;
+    const option = ['--', '--all', '--help'].includes(dashed) ? dashed : word;
+    if (!option.startsWith('-')) break;
+    rest = rest.slice(word.length).trim();
+    if (option === '--') break;
+    if (option === '-a' || option === '--all') all = true;
+    else if (option === '-h' || option === '--help') help = true;
+    else {
+      const shown = Array.from(option.replace(/`/g, "'")).slice(0, 20).join(''); // whole characters
+      return { error: `Unknown option \`${shown}\` for \`!memory\`.` };
+    }
+  }
+  return { help, all, ...(rest !== '' ? { question: rest } : {}) };
+}

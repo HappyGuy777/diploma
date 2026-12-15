@@ -9,6 +9,8 @@ import { ModelRegistry, type ModelConfig, type ModelsConfig } from '../src/core/
 import { Orchestrator } from '../src/core/orchestrator/orchestrator.js';
 import { MessageIndexer } from '../src/core/embeddings/indexer.js';
 import { SqliteEmbeddingStore } from '../src/core/embeddings/store.js';
+import { EmbeddingError, type Embedder } from '../src/core/embeddings/types.js';
+import { createStrategies } from '../src/core/memory/registry.js';
 import type { ConversationLimits } from '../src/core/usage/limits.js';
 import { ProviderError, type ChatMessage, type GenerateOptions, type ModelProvider } from '../src/core/providers/types.js';
 
@@ -51,7 +53,8 @@ interface SetupOptions {
   limits?: ConversationLimits;
   now?: Date;
   defaultDeleteMode?: 'keep' | 'delete';
-  memory?: { defaultStrategy: string; recentWindow: number };
+  memory?: { defaultStrategy: string; recentWindow: number; topK?: number };
+  embedder?: Embedder; // given = S3 (vector) is available, with this fake embedder
   indexer?: (deps: { db: ReturnType<typeof openDatabase>; runs: SqliteRunStore }) => MessageIndexer;
 }
 
@@ -62,7 +65,7 @@ function setup(options: SetupOptions = {}) {
     defaultTemperature: 0.7,
     defaultDeleteMode: options.defaultDeleteMode ?? 'keep',
     systemPrompt: 'You are a test assistant.',
-    memory: options.memory ?? { defaultStrategy: 'last-n', recentWindow: 4 },
+    memory: { topK: 8, ...(options.memory ?? { defaultStrategy: 'last-n', recentWindow: 4 }) },
     embedding: null,
     limits: options.limits ?? NO_LIMITS,
     providers: { hosted: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },
@@ -97,6 +100,13 @@ function setup(options: SetupOptions = {}) {
     defaultDeleteMode: modelsConfig.defaultDeleteMode,
     limits: modelsConfig.limits,
     memory: modelsConfig.memory,
+    ...(options.embedder
+      ? {
+          strategies: createStrategies(modelsConfig.memory, {
+            vector: { embedder: options.embedder, store: new SqliteEmbeddingStore(db), runs, tokenCounter: { count: (text: string) => text.length } },
+          }),
+        }
+      : {}),
     ...(options.indexer ? { indexer: options.indexer({ db, runs }) } : {}),
     botVersion: '9.9.9',
     clock,
@@ -668,4 +678,134 @@ test('commands do not start embedding (nothing new is stored)', async () => {
   await orchestrator.handleMessage('c1', '!settings');
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(calls, 0);
+});
+
+// ---------- S3: vector retrieval ----------
+
+// Made-up "meaning" for tests: one dimension per topic word, plus a small constant
+function topicVector(text: string): Float32Array {
+  const t = text.toLowerCase();
+  return Float32Array.from([t.includes('budget') ? 1 : 0, t.includes('color') ? 1 : 0, 0.2]);
+}
+
+function topicEmbedder() {
+  const state = { down: false, calls: 0 };
+  const embedder: Embedder = {
+    modelId: 'fake-embed',
+    async embed(texts) {
+      state.calls += 1;
+      if (state.down) throw new EmbeddingError('Ollama could not be reached', 'unavailable');
+      return { vectors: texts.map(topicVector), inputTokens: null };
+    },
+  };
+  return { embedder, state };
+}
+
+// A chat with S3 (window 2, top 1): a budget fact, a color fact, filler; all messages embedded
+async function vectorChat() {
+  const { embedder, state } = topicEmbedder();
+  const env = setup({ embedder, memory: { defaultStrategy: 'vector', recentWindow: 2, topK: 1 } });
+  for (const text of ['my budget is 500', 'my favourite color is blue', 'filler one']) await env.orchestrator.handleMessage('c1', text);
+  const store = new SqliteEmbeddingStore(env.db);
+  for (const message of env.conversations.getMessages('c1')) store.saveMessageEmbedding(message.id, 'fake-embed', topicVector(message.content));
+  return { ...env, state };
+}
+
+test('S3 sends the recency window plus the older message most similar to the question', async () => {
+  const { orchestrator, fake, db } = await vectorChat();
+  assert.equal(await orchestrator.handleMessage('c1', 'what is my budget?'), 'reply from model-a');
+  const sent = fake('model-a').calls.at(-1)!.messages.map((message) => message.content);
+  // The budget fact (message 1) is far outside the window of 2, but it is found by meaning;
+  // the color fact is not similar, so it is not sent
+  assert.deepEqual(sent, ['You are a test assistant.', 'my budget is 500', 'reply from model-a', 'what is my budget?']);
+
+  const lastRuns = db.prepare('SELECT kind, strategy, status FROM runs ORDER BY id DESC LIMIT 2').all().map((row) => ({ ...row }));
+  assert.deepEqual(lastRuns, [
+    { kind: 'answer', strategy: 'vector', status: 'ok' },
+    { kind: 'index', strategy: 'query:vector', status: 'ok' }, // the question's embedding, recorded
+  ]);
+});
+
+test('S3 with the embedding server down still answers with the recency window; the run is marked as fallback', async () => {
+  const { orchestrator, fake, db, state } = await vectorChat();
+  state.down = true;
+  assert.equal(await orchestrator.handleMessage('c1', 'what is my budget?'), 'reply from model-a');
+  const sent = fake('model-a').calls.at(-1)!.messages.map((message) => message.content);
+  assert.deepEqual(sent, ['You are a test assistant.', 'reply from model-a', 'what is my budget?']);
+  const answer = db.prepare("SELECT strategy FROM runs WHERE kind = 'answer' ORDER BY id DESC LIMIT 1").get() as { strategy: string };
+  assert.equal(answer.strategy, 'vector:fallback'); // experiments can leave these out
+
+  assert.match(await orchestrator.handleMessage('c1', '!memory -a budget'), /S3 could not search \(Ollama could not be reached\), so only the recency window would be sent/);
+});
+
+test('!memory with S3: hint without a question; a question previews the real call without storing or sending anything', async () => {
+  const { orchestrator, fake, conversations, db } = await vectorChat();
+  const callsBefore = fake('model-a').calls.length;
+
+  assert.match(await orchestrator.handleMessage('c1', '!memory'), /S3 also picks older messages similar to your question, so this shows only the recency window\. Try `!memory <question>`/);
+
+  const preview = await orchestrator.handleMessage('c1', '!memory what is my budget?');
+  assert.match(preview, /Sent with this question: system prompt \+ the question \+ 2 of 6 stored message\(s\)/);
+  assert.match(preview, /\[1\] user · similar 1\.00: my budget is 500/);
+  assert.match(preview, /\[6\] assistant \(model-a\): reply from model-a/);
+  assert.match(preview, /\[next\] user: what is my budget\?/);
+  assert.ok(!preview.includes('color')); // not selected, not shown
+
+  const all = await orchestrator.handleMessage('c1', '!memory -a what is my budget?');
+  assert.match(all, /\*\*Ranking\*\* \(5 candidate\(s\), best first; the recency window is not searched\)/);
+  assert.match(all, /1\.00 \[1\] user: my budget is 500 → sent/);
+  assert.match(all, /0\.04 \[3\] user: my favourite color is blue → not in top 1/);
+
+  // Read-only: nothing stored, no chat model called, the preview question got no vector
+  assert.equal(conversations.getMessages('c1').length, 6);
+  assert.equal(fake('model-a').calls.length, callsBefore);
+  const vectors = db.prepare('SELECT COUNT(*) AS n FROM embeddings').get() as { n: number };
+  assert.equal(vectors.n, 6);
+});
+
+test('!memory <question> shows exactly what the real call with that question sends (S3)', async () => {
+  const { orchestrator, fake, db } = await vectorChat();
+  const question = 'what is my\n  budget?'; // line breaks and spacing are kept, like in a real message
+  const preview = await orchestrator.handleMessage('c1', `!memory ${question}`);
+  await orchestrator.handleMessage('c1', question);
+  const sent = fake('model-a').calls.at(-1)!.messages.slice(1).map((message) => message.content); // without the system prompt
+  const shown = [...preview.matchAll(/^\[(?:\d+|next)\] [^:]+: (.*)$/gm)].map((match) => match[1]);
+  assert.deepEqual(shown, sent.map((text) => text.replace(/\s+/g, ' ')));
+  assert.equal(sent.length, 3); // budget fact + last reply + the question
+
+  const queries = db.prepare("SELECT strategy FROM runs WHERE kind = 'index' ORDER BY id DESC LIMIT 2").all().map((row) => ({ ...row }));
+  assert.deepEqual(queries, [{ strategy: 'query:vector' }, { strategy: 'preview:vector' }]); // preview recorded apart
+});
+
+test('a strategy error that is not an embedding error is not hidden by the fallback', async () => {
+  const { orchestrator, settings } = setup({
+    embedder: { modelId: 'fake-embed', embed: async () => { throw new TypeError('bug in our code'); } },
+    memory: { defaultStrategy: 'last-n', recentWindow: 1 }, // so the first message is searched
+  });
+  settings.update('c1', { strategyId: 'vector' });
+  await orchestrator.handleMessage('c1', 'first');
+  await assert.rejects(orchestrator.handleMessage('c1', 'second'), /bug in our code/);
+});
+
+test('!memory options: help, unknown option, -a needs a question, -a with a strategy that does not rank', async () => {
+  const { orchestrator } = await vectorChat();
+  assert.match(await orchestrator.handleMessage('c1', '!memory -h'), /`!memory -a <question>` \(or `--all`\)/);
+  assert.match(await orchestrator.handleMessage('c1', '!memory -x'), /^Unknown option `-x` for `!memory`\.\n\n\*\*`!memory`\*\*/);
+  assert.match(await orchestrator.handleMessage('c1', '!memory -a'), /`-a` needs a question: `!memory -a <question>`/);
+
+  await orchestrator.handleMessage('c1', '!strategy S1');
+  const s1 = await orchestrator.handleMessage('c1', '!memory -a budget');
+  assert.match(s1, /Sent with this question: system prompt \+ the question \+ 6 of 6 stored message\(s\)/);
+  assert.match(s1, /`-a` lists the candidates of a search strategy; S1 does not rank messages/);
+});
+
+test('!strategy S3 needs embeddings: a clear reply without them, a normal switch with them', async () => {
+  const { orchestrator } = setup();
+  assert.match(await orchestrator.handleMessage('c1', '!strategy S3'), /^Memory strategy `S3` is not available: it needs embeddings/);
+  assert.match(await orchestrator.handleMessage('c1', '!strategy vector'), /^Memory strategy `vector` is not available/);
+  assert.ok(!(await orchestrator.handleMessage('c1', '!strategy')).includes('`vector`'));
+
+  const withEmbeddings = setup({ embedder: topicEmbedder().embedder });
+  assert.match(await withEmbeddings.orchestrator.handleMessage('c1', '!strategy'), /`vector` S3: the 8 older messages most similar in meaning to your question/);
+  assert.match(await withEmbeddings.orchestrator.handleMessage('c1', '!strategy s3'), /from `last-n` \(S1\) to `vector` \(S3\)/);
 });

@@ -11,12 +11,25 @@ export interface MemoryItem {
   kind: 'message';
   message: Message;
   sourceMessageIds: number[]; // provenance: which stored messages this item comes from
-  reason: string; // why it was picked, e.g. "recent" or "similar 0.82" (shown by !memory later)
+  reason: string; // why it was picked, e.g. "recent" or "similar 0.82" (shown by !memory)
+  score?: number; // similarity to the question (S3-S5), for ranking and `!memory -a`
 }
 
 export interface SelectInput {
+  conversationId: string;
   history: Message[]; // the active stored history, oldest first (the newest is the user's question)
-  question?: string; // the text to search for (S3-S5); missing in the !memory preview
+  // The packer always sends the last `recentWindow` messages first. Strategies that search (S3-S5)
+  // leave them out, so all their picks are extra messages and none is lost as a duplicate.
+  recentWindow: number;
+  question?: string; // the text to search for (S3-S5); missing in a plain `!memory` preview
+  questionMessageId?: number; // the stored message that holds the question (real answers only)
+  preview?: boolean; // true = `!memory` preview: no answer follows (recorded apart in runs)
+}
+
+// A search strategy's full ranking (for `!memory -a`) and the part of it that it offers to the packer
+export interface Ranking {
+  ranked: MemoryItem[]; // every candidate, best first, with its score
+  selected: MemoryItem[]; // what select() returns (e.g. the top k of `ranked`)
 }
 
 export interface MemoryStrategy {
@@ -26,6 +39,10 @@ export interface MemoryStrategy {
   // Items in order of importance (most important first). The packer takes them in this order
   // until the budget is full. Async because S3-S5 call an embedding model.
   select(input: SelectInput): Promise<MemoryItem[]>;
+  // true = picks by the question (S3-S5); without a question only the recency window is sent
+  readonly needsQuestion?: boolean;
+  // Search strategies only: the full ranking behind select(), from ONE embedding call
+  rank?(input: SelectInput): Promise<Ranking>;
 }
 
 // A message as a memory item (used by strategies that pick whole messages)

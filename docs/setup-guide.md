@@ -78,7 +78,7 @@ Install once, as one line (needs `zstd`): `sudo apt-get update && sudo apt-get i
 
 ```
 npm run typecheck            # expect no output (no errors)
-npm test                     # expect: # fail 0 (about 153 tests)
+npm test                     # expect: # fail 0 (about 173 tests)
 npm run dev                  # starts the bot; restarts when files change
 ```
 
@@ -105,9 +105,9 @@ Open a direct message with the bot in Mattermost.
 | any text | The bot answers with the active model |
 | `!commands` (or `!help`) | List of commands |
 | `!start` | Bot version and the list of commands (same as `!help` / `!commands`) |
-| `!memory` | Read-only preview of the memory: which stored messages the next answer would receive, tokens used of the budget, how many old messages no longer fit, how many are archived |
+| `!memory` / `!memory <question>` / `!memory -a <question>` / `!memory -h` | Read-only preview of the memory: which stored messages the next answer would receive (and why: `similar 0.82` for S3), tokens used of the budget, what is not sent, how many are archived / the same for this question (not stored, no model called) / also every candidate S3 ranked, with its score / help (`--all`, `--help`; `--` before a question that starts with `-`) |
 | `!settings` | Model, temperature, memory strategy, system prompt |
-| `!strategy` / `!strategy none` (or `S0`) / `!strategy last-n` (or `S1`) / `!strategy default` | List memory strategies / switch this chat (the stored history is kept; only what is sent changes) / back to the default (`memory.defaultStrategy` in `models.json`) |
+| `!strategy` / `!strategy none` (or `S0`) / `!strategy last-n` (or `S1`) / `!strategy vector` (or `S3`, needs embeddings) / `!strategy default` | List memory strategies / switch this chat (the stored history is kept; only what is sent changes) / back to the default (`memory.defaultStrategy` in `models.json`) |
 | `!temperature` / `!temperature 0.3` / `!temperature default` | Show / set (0 to 2) / reset the temperature for this chat |
 | `!model` / `!model groq-qwen3.8-27b` / `!model default` | List models / switch this chat to another model (history is kept) / back to the default |
 | `!usage` | All usage numbers and limits |
@@ -117,7 +117,7 @@ Open a direct message with the bot in Mattermost.
 | `!new` | Start a new conversation. The old messages are archived (default) or deleted, see `!deletemode`; settings and usage records are kept |
 | `!deletemode` / `!deletemode keep` / `!deletemode delete` / `!deletemode default` | Show / archive old messages on `!new` (kept for research, never sent to the model) / delete them on `!new` / back to the default (`defaultDeleteMode` in `models.json`) |
 
-Memory settings are in the `memory` block of `bot/models.json` (optional): `defaultStrategy` (`none` or `last-n` for now) and `recentWindow` (how many newest messages every strategy gets first, default 4).
+Memory settings are in the `memory` block of `bot/models.json` (optional): `defaultStrategy` (`none`, `last-n`, or `vector` if the `embedding` block is enabled), `recentWindow` (how many newest messages every strategy gets first, default 4) and `topK` (S3: how many similar older messages are added, default 8). S3 needs Ollama running with `bge-m3`; if it is down, S3 answers with the recency window only.
 
 Daily limits are set in `bot/models.json`: `requestsPerDay` and `tokensPerDay` per model (free-tier quotas, shared by all chats) and `limits` for each chat (`tokensPerDayPerConversation`, `usdPerDayPerConversation`, `warnAtFraction`). `null` means no limit. Days are UTC days (reset at 04:00 Yerevan time).
 

@@ -3,6 +3,38 @@
 All changes to the project, newest first. Each entry: what changed, why, and which files.
 From v1.1.0 on, every entry heading names the bot version (`"version"` in `bot/package.json`), which `!start` / `!help` show; `npm run check:docs` fails if the newest entry and `bot/package.json` disagree. New feature: raise the middle number (1.1.0 -> 1.2.0); fix only: raise the last number (1.1.0 -> 1.1.1).
 
+## 2026-12-13 - v1.5.0 - S3 vector retrieval, `!memory` with a question and Linux-style options
+
+**Why:** M4a core: the vectors from v1.4.0 are now used. S3 finds older messages by meaning, so a fact far outside the recency window can still reach the model. Decided by the student (2026-12-13): single messages, top k = 8 in `models.json`, fallback with a marked run, `!memory -a` lists every ranked candidate.
+
+**Added**
+- S3 `vector` - `bot/src/core/memory/vector.ts`: embeds the question (one call, recorded as a run `kind = index`, `strategy = query:vector`), compares it with the stored vectors of the chat's messages outside the recency window (cosine), most similar first (tie: newer first), offers the top k to the shared packer. The question's vector is kept as its message's vector (the indexer does not embed it again).
+- Available only when embeddings are enabled; `!strategy S3` without them says why. A `vector` default without an enabled `embedding` block is rejected at start.
+- `memory.topK` in `models.json` (default 8, 1-50).
+- `!memory <question>`: previews the real call for that question (the question is not stored, no chat model is called). `!memory -a <question>` (`--all`): also every ranked candidate with its score and what happened to it (sent / no room / not in top k). `!memory -h` (`--help`). `--` ends the options; a phone keyboard dash counts as `--`.
+- `!memory` shows why each older message was picked (`· similar 0.82`).
+- The bot prints the available strategies at start.
+- 20 tests (`vectorStrategy.test.ts` new; `orchestrator.test.ts`: S3 end to end, fallback, the preview equals the real call, options, `!strategy S3`, real bugs are not hidden; `models.test.ts`; `security.test.ts`: question, ranking and error text cannot mention or break out). Total 173.
+
+**Changed**
+- `SelectInput` has `conversationId`, `recentWindow`, `question`, `questionMessageId`; `MemoryItem` has an optional `score`; strategies may have `needsQuestion` and `rank()` - `bot/src/core/memory/types.ts`.
+- `buildMemoryContext(deps, strategy, conversationId, history, model, query)`: if a strategy's embedding call fails, only the recency window is sent and the answer's run is recorded as `vector:fallback` (logged), so experiments can leave it out. Other errors are not hidden.
+- `STRATEGY_IDS` is a fixed list; `createStrategies(config, services)` builds S3 only with embedding services - `registry.ts`, `index.ts`.
+
+**Fixed (independent review, before commit):**
+- An embedder returning no vector threw a plain error, so the user got "something went wrong" instead of the fallback; now an `EmbeddingError` (`invalid_response`).
+- `!memory <question>` squeezed spaces and line breaks, so a multi-line question was embedded differently than the real message; the question is now kept exactly as typed (`rawArgument`).
+- The fallback reason (an error text from the embedding server) was shown in normal chat text: now one line, no backticks, `@` cannot start a mention.
+- Preview embeddings were recorded like real ones; now `preview:vector`, so retrieval statistics count real answers only.
+- Vectors of another size (embedding model changed) were skipped silently; now a warning in the log, once per start.
+- Long model ids are cut in `!memory` lines (post size limit); `!strategy S3` names derived from the strategy itself; option echo cut by whole characters; a dash glued to a word starts the question instead of being an unknown option.
+
+**Known limitation (from the review):** the question's embedding and background indexing call Ollama at the same time; on a slow CPU the question can wait behind a batch and, after `timeoutMs`, fall back. Watch for `vector:fallback` runs in the live test.
+
+**Not verified:** S3 live in Mattermost with the real Ollama (tests use a fake embedder with made-up vectors).
+
+**Security checklist:** new user input: the `!memory` question and options. The question is shown only inside the code block (backtick runs replaced, so no @mentions or Markdown); an unknown option is echoed cut to 20 characters with backticks replaced. The preview question is embedded locally (Ollama), never stored, never sent to a chat model. No new secrets, dependencies or schema changes.
+
 ## 2026-12-13 - v1.4.0 - Local embeddings (Ollama, bge-m3) and background indexing of messages
 
 **Why:** M4a: S3 (vector retrieval) needs a vector for every stored message. Decided: local Ollama with bge-m3, fixed for the whole study.

@@ -16,6 +16,7 @@ import { Orchestrator } from './core/orchestrator/orchestrator.js';
 import { OllamaEmbedder } from './core/embeddings/ollama.js';
 import { SqliteEmbeddingStore } from './core/embeddings/store.js';
 import { MessageIndexer } from './core/embeddings/indexer.js';
+import { createStrategies } from './core/memory/registry.js';
 
 const mattermost = new MattermostClient(config.mattermostUrl, config.botToken);
 
@@ -40,9 +41,10 @@ const tokenCounter = new HeuristicTokenCounter();
 // Embeddings (local Ollama), if configured and enabled in models.json
 const embeddingConfig = modelsConfig.embedding?.enabled ? modelsConfig.embedding : null;
 const embedder = embeddingConfig ? new OllamaEmbedder(embeddingConfig) : null;
-const indexer = embedder
-  ? new MessageIndexer({ embedder, store: new SqliteEmbeddingStore(database), runs, tokenCounter })
-  : null;
+const embeddingStore = new SqliteEmbeddingStore(database);
+const indexer = embedder ? new MessageIndexer({ embedder, store: embeddingStore, runs, tokenCounter }) : null;
+// The memory strategies: S0, S1, and S3 when embeddings are on (it searches the same vectors)
+const strategies = createStrategies(modelsConfig.memory, embedder ? { vector: { embedder, store: embeddingStore, runs, tokenCounter } } : {});
 
 const orchestrator = new Orchestrator({
   conversations: new SqliteConversationStore(database),
@@ -56,6 +58,7 @@ const orchestrator = new Orchestrator({
   defaultDeleteMode: modelsConfig.defaultDeleteMode,
   limits: modelsConfig.limits,
   memory: modelsConfig.memory,
+  strategies,
   ...(indexer ? { indexer } : {}),
   botVersion: readBotVersion(),
 });
@@ -64,6 +67,7 @@ function logModelStatus(): void {
   const available = models.list().map((m) => m.config.id);
   console.log(`Models available: ${available.join(', ') || 'none'}; default: ${models.defaultId ?? 'none'}`);
   for (const m of models.unavailable()) console.log(`Model not available: ${m.config.id} (${m.reason})`);
+  console.log(`Memory strategies: ${strategies.map((s) => `${s.id} (${s.label})`).join(', ')}; default: ${modelsConfig.memory.defaultStrategy}`);
 }
 
 // Says at start whether embeddings work, then embeds what is still missing (backfill).

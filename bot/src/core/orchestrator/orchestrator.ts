@@ -1,4 +1,4 @@
-import { ContextTooLargeError, type PackedContext } from '../memory/packer.js';
+import { ContextTooLargeError } from '../memory/packer.js';
 import type { AvailableModel } from '../models/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { checkLimits, startOfUtcDay, type LimitCheckResult } from '../usage/limits.js';
@@ -7,7 +7,7 @@ import { CommandHandlers } from './commandHandlers.js';
 import { parseCommand } from './commands.js';
 import { resolveActiveModel, resolveStrategy, resolveTemperature, type OrchestratorDeps } from './deps.js';
 import type { MessageAuthor } from '../conversation/types.js';
-import { buildMemoryContext } from './memory.js';
+import { buildMemoryContext, type MemoryContext } from './memory.js';
 import { KeyedQueue } from './queue.js';
 
 export type { OrchestratorDeps } from './deps.js';
@@ -47,7 +47,7 @@ export class Orchestrator {
 
   private async answer(conversationId: string, userText: string, author: MessageAuthor | undefined): Promise<string> {
     const { conversations, runs } = this.deps;
-    conversations.addMessage({ conversationId, role: 'user', content: userText, ...(author ? { author } : {}) });
+    const question = conversations.addMessage({ conversationId, role: 'user', content: userText, ...(author ? { author } : {}) });
 
     const activeModel = resolveActiveModel(this.deps, conversationId);
     if (!activeModel) return this.noModelText();
@@ -62,9 +62,12 @@ export class Orchestrator {
 
     // The memory strategy picks what is sent (the same function backs the `!memory` preview)
     const strategy = resolveStrategy(this.deps, conversationId);
-    let context: PackedContext;
+    let context: MemoryContext;
     try {
-      context = await buildMemoryContext(this.deps, strategy, conversations.getMessages(conversationId), activeModel, userText);
+      context = await buildMemoryContext(this.deps, strategy, conversationId, conversations.getMessages(conversationId), activeModel, {
+        question: userText,
+        questionMessageId: question.id,
+      });
     } catch (err) {
       if (err instanceof ContextTooLargeError) {
         return 'Your message is too long for the current model. Please shorten it or start over with `!new`.';
@@ -72,6 +75,11 @@ export class Orchestrator {
       throw err;
     }
 
+    // The strategy could not search (e.g. Ollama is down): the answer uses only the recency window.
+    // Marked in the run, so experiments can leave these answers out.
+    if (context.fallbackReason !== null) {
+      console.warn(`Memory strategy ${strategy.id} fell back to the recency window: ${context.fallbackReason}`);
+    }
     const promptText = context.messages.map((message) => message.content).join('\n');
     const systemMessages = context.messages.filter((message) => message.role === 'system').length;
     const baseRun = {
@@ -79,7 +87,7 @@ export class Orchestrator {
       kind: 'answer' as const,
       modelId: modelConfig.id,
       providerModel: modelConfig.model,
-      strategy: strategy.id,
+      strategy: context.fallbackReason === null ? strategy.id : `${strategy.id}:fallback`,
       temperature,
       estInputTokens: context.estimatedTokens,
       promptChars: promptText.length,

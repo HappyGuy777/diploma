@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import type { ModelConfig, ModelsConfig, ProviderConfig } from './core/models/registry.js';
 import type { ConversationLimits } from './core/usage/limits.js';
-import { DEFAULT_MEMORY_CONFIG, STRATEGY_IDS, type MemoryConfig } from './core/memory/registry.js';
+import { DEFAULT_MEMORY_CONFIG, EMBEDDING_STRATEGY_IDS, STRATEGY_IDS, type MemoryConfig } from './core/memory/registry.js';
 import type { EmbeddingConfig } from './core/embeddings/ollama.js';
 
 // ---------- models.json loading with clear error messages ----------
@@ -48,7 +48,11 @@ function parseMemory(raw: unknown): MemoryConfig {
   if (!Number.isInteger(recentWindow) || recentWindow < 1 || recentWindow > 50) {
     throw new Error(`${where}: "recentWindow" must be a whole number from 1 to 50`);
   }
-  return { defaultStrategy, recentWindow };
+  const topK = raw['topK'] === undefined ? DEFAULT_MEMORY_CONFIG.topK : readNumber(raw, 'topK', where);
+  if (!Number.isInteger(topK) || topK < 1 || topK > 50) {
+    throw new Error(`${where}: "topK" must be a whole number from 1 to 50`);
+  }
+  return { defaultStrategy, recentWindow, topK };
 }
 
 // Optional "embedding" block (local Ollama). Missing = no embeddings.
@@ -151,14 +155,21 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
     throw new Error(`${where}: "defaultDeleteMode" must be "keep" or "delete"`);
   }
 
+  const memory = parseMemory(raw['memory']);
+  const embedding = parseEmbedding(raw['embedding']);
+  // A default strategy that searches by meaning (S3) cannot work without embeddings
+  if (EMBEDDING_STRATEGY_IDS.includes(memory.defaultStrategy) && !embedding?.enabled) {
+    throw new Error(`${where}: "memory.defaultStrategy" "${memory.defaultStrategy}" needs an enabled "embedding" block`);
+  }
+
   return {
     defaultModel,
     defaultTemperature,
     defaultDeleteMode: rawDeleteMode,
     systemPrompt: readString(raw, 'systemPrompt', where),
     limits: parseLimits(raw['limits']),
-    memory: parseMemory(raw['memory']),
-    embedding: parseEmbedding(raw['embedding']),
+    memory,
+    embedding,
     providers,
     models,
   };

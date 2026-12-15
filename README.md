@@ -88,7 +88,7 @@ Do not say: "mine is better", "nothing similar exists", "mine has more features"
 1. Stronger evaluation: more scenarios, repeated runs with confidence intervals, several switch points.
 2. S2 rolling summary (if not done in M4); extraction timing comparison (per message vs per session).
 3. Armenian token-overhead study (measure before claiming).
-4. `!memory` and `!forget` commands (view, pin, delete memory). **State 2026-12-12:** only a read-only `!memory` preview exists (what S1 sends next); viewing derived memory, pinning and `!forget` are still open.
+4. `!memory` and `!forget` commands (view, pin, delete memory). **State 2026-12-13:** a read-only `!memory` preview exists (what the chat's strategy sends next; `!memory <question>` and `-a` for S3 with similarity scores); viewing derived memory (events), pinning and `!forget` are still open.
 5. Second platform adapter (Telegram).
 6. Docker Compose one-command setup and CI.
 
@@ -173,7 +173,7 @@ diploma/
    │     └─ storage/          # sqlite.ts (database + migrations)
    │  ├─ analysis/            # research reports (analyzeRuns, analyzeEval, statistics)
    │  └─ tools/               # checkDocs, checkSecrets
-   └─ tests/                  # 12 test files, 104 tests
+   └─ tests/                  # 16 test files, 173 tests
 ```
 
 What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `eval/`): `docs/architecture.md` section 8.
@@ -186,7 +186,7 @@ What each file does: `docs/developer-guide.md`. Planned additions (`memory/`, `e
 | M1 | First model: neutral store, OpenAI-compatible adapter, bot answers with a real model | **Done, tested live with Groq (2026-12-12).** Orchestrator, queue, runs, settings, `!settings`/`!temperature` (45 tests). Needs provider keys and a real test in Mattermost |
 | M2 | Multiple models (3 hosted + local), `!model` switching | **Code done.** `!model` with switch events; 3 hosted models configured; Ollama entry prepared (disabled). Needs a live test |
 | M3 | Cost: token and cost tracking, budgets, notifications | **Code done.** Daily request/token quotas per model, token/USD limits per chat, warnings, `!usage` `!tokens` `!requests` `!money` |
-| M4a | Embeddings + S3 vector retrieval; session builder | **Started 2026-12-13:** message authors stored (migration 5); `MemoryStrategy` interface + shared packer, S1 moved behind it; `!strategy` with S0 and S1 (migration 6), **tested live 2026-12-13** (S0 forgets outside the window, S1 recalls). Ollama embedder (bge-m3) and background indexing of messages (migration 7). Next: S3 vector retrieval, session builder |
+| M4a | Embeddings + S3 vector retrieval; session builder | **Started 2026-12-13:** message authors stored (migration 5); `MemoryStrategy` interface + shared packer, S1 moved behind it; `!strategy` with S0 and S1 (migration 6), **tested live 2026-12-13** (S0 forgets outside the window, S1 recalls). Ollama embedder (bge-m3) and background indexing of messages (migration 7), **tested live**. **S3 vector retrieval** (v1.5.0, top 8, `!memory -a <question>` shows scores; not yet tested live). Next: live test of S3, session builder |
 | M4b | Event and entity extraction + S4 EGM (event-entity graph, design in `docs/memory-strategies.md` §5) | Not started |
 | M4c | S5 VEGM + packing rules; S2 summary if time allows | Not started |
 | M5 | Evaluation harness, experiments, human pilot | Not started |
@@ -255,7 +255,7 @@ Short version, from the `bot/` folder:
 npm install
 cp .env.example .env        # add the Mattermost bot token and at least one provider key (GROQ_API_KEY)
 npm run typecheck
-npm run check               # typecheck + about 104 tests + docs and secret checks
+npm run check               # typecheck + about 173 tests + docs and secret checks
 npm run dev
 ```
 

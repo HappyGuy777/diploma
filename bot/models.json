@@ -4,7 +4,8 @@
   "defaultDeleteMode": "keep",
   "memory": {
     "defaultStrategy": "last-n",
-    "recentWindow": 4
+    "recentWindow": 4,
+    "topK": 8
   },
   "embedding": {
     "enabled": true,

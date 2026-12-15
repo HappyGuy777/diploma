@@ -71,7 +71,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | `orchestrator.ts` | Handles one message: command or normal message. Normal message: store → active model and temperature → daily limits → build context → call model → store reply → record run → warnings. Turns errors into friendly replies. |
 | `commandHandlers.ts` | Executes the `!` commands: `!commands` (shows the bot version), `!memory`, `!new`, `!deletemode`, `!settings`, `!temperature`, `!model`, `!strategy`, `!usage`, `!tokens`, `!requests`, `!money`. Records model switches, strategy changes and temperature changes as events. |
 | `commands.ts` | Parses `!command argument`, aliases (`!help`, `!start`, `!models`, `!cost`, `!strategies`) and the command list text. |
-| `memory.ts` | `buildMemoryContext()`: the chat's strategy selects items, the shared packer fits them into the budget; used by the orchestrator; `memoryPreviewText()`: the read-only `!memory` preview built with the same function. |
+| `memory.ts` | `buildMemoryContext()`: the chat's strategy selects items, the shared packer fits them into the budget; if the strategy's embedding call fails, only the recency window (`fallbackReason`); used by the orchestrator; `memoryPreviewText()`: the read-only `!memory` preview built with the same function (optional question, `-a` ranking); `MEMORY_HELP_TEXT`. |
 | `deps.ts` | `OrchestratorDeps` (everything passed in from outside, including `botVersion`, `memory`, `strategies`) and the rules for the active model, strategy (`resolveStrategy`, `availableStrategies`, `memoryConfig`), temperature and delete mode. |
 | `queue.ts` | `KeyedQueue`: runs tasks one at a time per conversation, in parallel across conversations. |
 
@@ -111,10 +111,11 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 
 | File | What it does |
 |---|---|
-| `types.ts` | The `MemoryStrategy` interface (`select()` returns `MemoryItem`s, most important first) and `MemoryItem` (what, source message ids, reason). |
+| `types.ts` | The `MemoryStrategy` interface (`select()` returns `MemoryItem`s, most important first; search strategies also `rank()` and `needsQuestion`), `SelectInput` (conversation, history, recency window, question) and `MemoryItem` (what, source message ids, reason, score). |
 | `none.ts` | S0 (`none`): selects nothing; the model gets only the recency window (lower baseline). |
 | `lastN.ts` | S1 (`last-n`): offers every stored message, newest first. |
-| `registry.ts` | `createStrategies()` (all strategies, thesis order), `findStrategy()` (by id or S-label), `MemoryConfig` and its defaults (`last-n`, recent window 4). |
+| `vector.ts` | S3 (`vector`): embeds the question (recorded as a run), ranks the messages outside the recency window by cosine similarity, offers the top k; an `EmbeddingError` is passed on (the caller falls back to the window). |
+| `registry.ts` | `createStrategies(config, services)` (strategies available in this setup, thesis order; S3 only with embedding services), `STRATEGY_IDS`, `findStrategy()` (by id or S-label), `MemoryConfig` and its defaults (`last-n`, recent window 4, top k 8). |
 | `packer.ts` | `packContext()`: the only place a prompt is built, for every strategy: system prompt, then the recency window, then the strategy's items, until the next one does not fit; messages sent in chronological order. `ContextTooLargeError`, `BuiltContext`, `PackedContext`. |
 
 ### `src/core/context/` - what goes into the prompt
@@ -166,6 +167,7 @@ Rule: only `src/adapters/mattermost/` and `src/index.ts` know about Mattermost. 
 | `storage.test.ts` | Settings, events and run stores, daily totals, cost formula, shared database, upgrades from old database versions |
 | `contextBuilder.test.ts` | Last-n selection, budget, errors, token estimate |
 | `embeddings.test.ts` | Ollama embedder against a fake server (request settings, error reasons), cosine similarity, vector storage and deletion, indexer (batches, too-long texts, Ollama down and catch-up, no double work) |
+| `vectorStrategy.test.ts` | S3 with a fake embedder: ranking, recency window left out, top k, ties, vectors still missing, the question's vector kept, runs, errors; strategy registry; `!memory` option parsing |
 | `memoryPacker.test.ts` | S1 selection; packer: recency window first, no duplicates, chronological order, stop at the first item that does not fit |
 | `openaiCompatible.test.ts` | Requests and responses against a fake server; optional settings; every error reason |
 | `queue.test.ts` | Order within a conversation, parallelism across conversations, errors |

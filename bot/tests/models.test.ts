@@ -97,17 +97,31 @@ test('defaultDeleteMode is optional ("keep") and must be keep or delete', () => 
   assert.throws(() => parseModelsConfig({ ...validConfig(), defaultDeleteMode: 'archive' }), /defaultDeleteMode/);
 });
 
-test('the memory block is optional, and defaultStrategy and recentWindow are checked', () => {
-  assert.deepEqual(parseModelsConfig(validConfig()).memory, { defaultStrategy: 'last-n', recentWindow: 4 });
-  assert.deepEqual(parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'none', recentWindow: 2 } }).memory, {
+test('the memory block is optional, and defaultStrategy, recentWindow and topK are checked', () => {
+  assert.deepEqual(parseModelsConfig(validConfig()).memory, { defaultStrategy: 'last-n', recentWindow: 4, topK: 8 });
+  assert.deepEqual(parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'none', recentWindow: 2, topK: 3 } }).memory, {
     defaultStrategy: 'none',
     recentWindow: 2,
+    topK: 3,
   });
-  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'vector' } }), /defaultStrategy/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'egm' } }), /defaultStrategy/); // not built yet
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { topK: 0 } }), /topK/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { topK: 2.5 } }), /topK/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { topK: 51 } }), /from 1 to 50/);
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: 2.5 } }), /recentWindow/);
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: -1 } }), /recentWindow/);
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { recentWindow: 0 } }), /from 1 to 50/); // the question must fit
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: 'last-n' }), /memory/);
+});
+
+test('S3 (vector) as the default strategy needs an enabled embedding block', () => {
+  const embedding = { baseUrl: 'http://localhost:11434', model: 'bge-m3', contextTokens: 8192 };
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'vector' } }), /needs an enabled "embedding" block/);
+  assert.throws(
+    () => parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'vector' }, embedding: { ...embedding, enabled: false } }),
+    /needs an enabled "embedding" block/,
+  );
+  assert.equal(parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'vector' }, embedding }).memory.defaultStrategy, 'vector');
 });
 
 test('the embedding block is optional and checked', () => {

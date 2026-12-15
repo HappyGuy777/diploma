@@ -21,7 +21,7 @@ function msg(id: number, role: Role, content: string): Message {
 const history = Array.from({ length: 10 }, (_, i) => msg(i + 1, i % 2 === 0 ? 'user' : 'assistant', `m${i + 1}`.padEnd(10, '.')));
 
 test('S1 offers every message, newest first, each marked "recent"', async () => {
-  const items = await new LastNStrategy().select({ history });
+  const items = await new LastNStrategy().select({ conversationId: 'c', history, recentWindow: 0 });
   assert.deepEqual(items.map((item) => item.message.id), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
   assert.ok(items.every((item) => item.reason === 'recent' && item.sourceMessageIds[0] === item.message.id));
 });

@@ -15,6 +15,9 @@ import { OpenAICompatibleProvider } from '../src/core/providers/openaiCompatible
 import type { ChatMessage, ModelProvider } from '../src/core/providers/types.js';
 import { findSecrets } from '../src/tools/checkSecrets.js';
 import { changelogVersionProblem, referencesInLine } from '../src/tools/checkDocs.js';
+import { SqliteEmbeddingStore } from '../src/core/embeddings/store.js';
+import { EmbeddingError, type Embedder } from '../src/core/embeddings/types.js';
+import { createStrategies } from '../src/core/memory/registry.js';
 
 // Fake keys are assembled at runtime so that this file itself does not trip the secret scanner
 const SECRET = ['gsk', 'FAKE0000TEST0000KEY0000X1'].join('_');
@@ -48,7 +51,7 @@ function setupWithRecordingProvider() {
   };
   const config: ModelsConfig = {
     defaultModel: 'm', defaultTemperature: 0.7, defaultDeleteMode: 'keep', systemPrompt: 'Real system prompt.',
-    memory: { defaultStrategy: 'last-n', recentWindow: 4 },
+    memory: { defaultStrategy: 'last-n', recentWindow: 4, topK: 8 },
     embedding: null,
     limits: { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 },
     providers: { local: { baseUrl: 'http://x', apiKeyEnv: null } },
@@ -115,6 +118,60 @@ test('!memory shows stored text inside one code block: no @mentions, Markdown or
   const [before, inside] = reply.split('```text');
   assert.doesNotMatch(before ?? '', /@channel|@all/);
   assert.match(inside ?? '', /@channel look ''' \*\*bold\*\* \[link\]\(http:\/\/x\) ''' @all/);
+});
+
+test('!memory <question> echoes the question only inside the code block: no @mentions, Markdown or fence break-out', async () => {
+  const { orchestrator } = setupWithRecordingProvider();
+  await orchestrator.handleMessage('c1', 'hello');
+  const reply = await orchestrator.handleMessage('c1', '!memory -a @channel ```**bold** @all');
+  assert.equal(reply.match(/```/g)?.length, 2); // still one block: the question's backticks were replaced
+  const [before, inside] = reply.split('```text');
+  assert.doesNotMatch(before ?? '', /@channel|@all/);
+  assert.match(inside ?? '', /\[next\] user: @channel '''\*\*bold\*\* @all/);
+  // After the block only fixed text (S1 does not rank), nothing from the user
+  assert.doesNotMatch(reply.split('```').at(-1) ?? '', /@channel|@all/);
+});
+
+test('!memory -a with S3: stored text in the ranking and an embedding error message cannot mention or break out', async () => {
+  const state = { error: null as string | null };
+  const embedder: Embedder = {
+    modelId: 'fake-embed',
+    async embed(texts) {
+      if (state.error) throw new EmbeddingError(state.error, 'http', 500);
+      return { vectors: texts.map(() => Float32Array.from([1, 0])), inputTokens: null };
+    },
+  };
+  const db = openDatabase(':memory:');
+  const runs = new SqliteRunStore(db);
+  const conversations = new SqliteConversationStore(db);
+  const config: ModelsConfig = {
+    defaultModel: 'm', defaultTemperature: 0.7, defaultDeleteMode: 'keep', systemPrompt: 'Real system prompt.',
+    memory: { defaultStrategy: 'vector', recentWindow: 1, topK: 8 },
+    embedding: null,
+    limits: { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 },
+    providers: { p: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },
+    models: [{ id: 'm', provider: 'p', model: 'x', contextTokens: 100_000, maxOutputTokens: 100, inputPricePerMTok: 0, outputPricePerMTok: 0, enabled: true, requestsPerDay: null, tokensPerDay: null }],
+  };
+  const orchestrator = new Orchestrator({
+    conversations, settings: new SqliteSettingsStore(db), runs, events: new SqliteEventStore(db),
+    models: new ModelRegistry(config, { KEY: 'k' }, () => ({ id: 'm', async generate() { return { text: 'ok', usage: null, modelId: 'x' }; } })),
+    tokenCounter: { count: (t: string) => t.length }, systemPrompt: config.systemPrompt, defaultTemperature: 0.7,
+    defaultDeleteMode: 'keep', limits: config.limits, memory: config.memory,
+    strategies: createStrategies(config.memory, { vector: { embedder, store: new SqliteEmbeddingStore(db), runs, tokenCounter: { count: (t: string) => t.length } } }),
+  });
+  await orchestrator.handleMessage('c1', '@channel look ```\n**bold** @all');
+  const store = new SqliteEmbeddingStore(db);
+  for (const message of conversations.getMessages('c1')) store.saveMessageEmbedding(message.id, 'fake-embed', Float32Array.from([1, 0]));
+
+  const ranking = await orchestrator.handleMessage('c1', '!memory -a budget?');
+  assert.equal(ranking.match(/```/g)?.length, 4); // two blocks (sent, ranking), nothing broke out
+  const outside = ranking.split('```').filter((_, index) => index % 2 === 0).join('');
+  assert.doesNotMatch(outside, /@channel|@all/);
+
+  state.error = 'HTTP 500: @channel `run` **now**\nsecond line';
+  const fallback = await orchestrator.handleMessage('c1', '!memory -a budget?');
+  const hint = fallback.split('\n').find((line) => line.startsWith('S3 could not search')) ?? '';
+  assert.match(hint, /HTTP 500: @\u200Bchannel 'run' \*\*now\*\* second line/); // one line, no mention, no code span
 });
 
 test('docs check: the newest CHANGELOG entry must name the bot version', () => {
