@@ -17,6 +17,10 @@ import { OllamaEmbedder } from './core/embeddings/ollama.js';
 import { SqliteEmbeddingStore } from './core/embeddings/store.js';
 import { MessageIndexer } from './core/embeddings/indexer.js';
 import { createStrategies } from './core/memory/registry.js';
+import { SqliteSessionStore } from './core/sessions/store.js';
+import { SessionBuilder } from './core/sessions/builder.js';
+import { SqliteSummaryStore } from './core/summaries/store.js';
+import { Summarizer } from './core/summaries/summarizer.js';
 
 const mattermost = new MattermostClient(config.mattermostUrl, config.botToken);
 
@@ -44,10 +48,32 @@ const embedder = embeddingConfig ? new OllamaEmbedder(embeddingConfig) : null;
 const embeddingStore = new SqliteEmbeddingStore(database);
 const indexer = embedder ? new MessageIndexer({ embedder, store: embeddingStore, runs, tokenCounter }) : null;
 // The memory strategies: S0, S1, and S3 when embeddings are on (it searches the same vectors)
+// Sessions (for S5): built after every answer; values from the "memory" block of models.json
+const sessions = new SessionBuilder({
+  store: new SqliteSessionStore(database),
+  tokenCounter,
+  config: { gapMinutes: modelsConfig.memory.sessionGapMinutes, maxTokens: modelsConfig.memory.sessionMaxTokens },
+});
 const strategies = createStrategies(modelsConfig.memory, embedder ? { vector: { embedder, store: embeddingStore, runs, tokenCounter } } : {});
 
+const conversations = new SqliteConversationStore(database);
+// Running summaries (S2 and `!summary on`): written in the background by memory.summaryModel
+const summarizer = new Summarizer({
+  store: new SqliteSummaryStore(database),
+  conversations,
+  models,
+  runs,
+  tokenCounter,
+  config: {
+    chunkTokens: modelsConfig.memory.summaryChunkTokens,
+    maxTokens: modelsConfig.memory.summaryMaxTokens,
+    recentWindow: modelsConfig.memory.recentWindow,
+    quotaFraction: modelsConfig.limits.warnAtFraction,
+  },
+});
+
 const orchestrator = new Orchestrator({
-  conversations: new SqliteConversationStore(database),
+  conversations,
   settings: new SqliteSettingsStore(database),
   runs,
   events: new SqliteEventStore(database),
@@ -59,6 +85,8 @@ const orchestrator = new Orchestrator({
   limits: modelsConfig.limits,
   memory: modelsConfig.memory,
   strategies,
+  sessions,
+  summarizer,
   ...(indexer ? { indexer } : {}),
   botVersion: readBotVersion(),
 });
@@ -98,6 +126,14 @@ async function main() {
   const me = await mattermost.getMe();
   console.log(`Logged in as ${me.username} (${me.id})`);
   logModelStatus();
+  // Sessions backfill: quick (no model calls), so done before connecting. Derived data: a failure
+  // is logged and caught up with the next answer, it never stops the bot from starting.
+  try {
+    const built = sessions.buildAll();
+    if (built.added > 0) console.log(`Sessions: ${built.added} message(s) grouped in ${built.conversations} conversation(s)`);
+  } catch (err) {
+    console.error('Sessions backfill failed (retried with the next answer)', err);
+  }
   void startEmbeddings().catch((err) => console.error('Embeddings start failed', err));
 
   mattermost.listen(async ({ post, channelType }) => {

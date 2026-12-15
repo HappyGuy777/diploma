@@ -8,9 +8,12 @@ import {
   resolveDeleteMode,
   resolveStrategy,
   resolveTemperature,
+  summaryActive,
+  summaryModelId,
   type OrchestratorDeps,
 } from './deps.js';
-import { MEMORY_HELP_TEXT, memoryPreviewText } from './memory.js';
+import { MEMORY_HELP_TEXT, memoryPreviewText, startSummaryUpdate } from './memory.js';
+import { summaryCommand } from './summaryCommand.js';
 import { EMBEDDING_STRATEGY_NAMES, findStrategy } from '../memory/registry.js';
 
 const MIN_TEMPERATURE = 0;
@@ -36,6 +39,8 @@ export class CommandHandlers {
         return this.temperatureCommand(conversationId, command.argument);
       case 'model':
         return this.modelCommand(conversationId, command.argument);
+      case 'summary':
+        return summaryCommand(this.deps, conversationId, command.argument);
       case 'strategy':
         return this.strategyCommand(conversationId, command.argument);
       case 'usage':
@@ -74,6 +79,13 @@ export class CommandHandlers {
     const mode = resolveDeleteMode(this.deps, conversationId);
     const affectedMessages =
       mode === 'delete' ? this.deps.conversations.clear(conversationId) : this.deps.conversations.archive(conversationId);
+    // The open session ends here ("new"). Messages not grouped yet (e.g. a failed answer) are grouped
+    // too, archived ones included; with "delete" a trigger has already removed the sessions
+    try {
+      this.deps.sessions?.build(conversationId);
+    } catch (err) {
+      console.error(`Closing the session of ${conversationId} failed`, err);
+    }
     this.deps.events.add({
       conversationId,
       type: 'conversation_reset',
@@ -217,6 +229,7 @@ export class CommandHandlers {
       details: { from: previous.id, to: next.id },
       messageCount: this.messageCount(conversationId),
     });
+    startSummaryUpdate(this.deps, conversationId); // S2: summarize the older messages in the background
     return [
       `Memory strategy switched from \`${previous.id}\` (${previous.label}) to \`${next.id}\` (${next.label}): ${next.description}.`,
       'The stored history is unchanged; only what is sent with your next message changes. See `!memory`.',
@@ -314,6 +327,11 @@ export class CommandHandlers {
       `- Model: ${modelLine}`,
       `- Temperature: ${resolveTemperature(this.deps, conversationId)}${savedSettings.temperature === null ? ' (default)' : ''}`,
       `- Memory strategy: ${this.strategyName(conversationId)}${this.strategyDefaultNote(conversationId, savedSettings.strategyId)}`,
+      ...(this.deps.summarizer
+        ? [
+            `- Running summary: ${summaryActive(this.deps, conversationId, resolveStrategy(this.deps, conversationId)) ? 'on' : 'off'}, written by \`${summaryModelId(this.deps, conversationId) ?? 'none'}\`${savedSettings.summaryModelId === null ? ' (default)' : ''} (see \`!summary\`)`,
+          ]
+        : []),
       `- Context budget: ${budgetLine}`,
       `- System prompt: "${promptPreview}"`,
       `- Messages in this conversation: ${this.messageCount(conversationId)} (archived earlier: ${this.deps.conversations.countArchived(conversationId)})`,

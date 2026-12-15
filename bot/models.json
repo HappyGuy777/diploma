@@ -5,7 +5,12 @@
   "memory": {
     "defaultStrategy": "last-n",
     "recentWindow": 4,
-    "topK": 8
+    "topK": 8,
+    "sessionGapMinutes": 30,
+    "sessionMaxTokens": 2000,
+    "summaryModel": "groq-gpt-oss-20b",
+    "summaryChunkTokens": 2000,
+    "summaryMaxTokens": 600
   },
   "embedding": {
     "enabled": true,

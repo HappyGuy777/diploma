@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 
-// Per-conversation choices made with commands (!model, !temperature, !deletemode, !strategy).
+// Per-conversation choices made with commands (!model, !temperature, !deletemode, !strategy, !summary).
 // null means "use the default from models.json".
 // Delete mode decides what !new does: 'keep' archives the old messages, 'delete' removes them.
 export type DeleteMode = 'keep' | 'delete';
@@ -10,6 +10,8 @@ export interface ConversationSettings {
   temperature: number | null;
   deleteMode: DeleteMode | null;
   strategyId: string | null; // memory strategy ('none', 'last-n', ...); null = default
+  summaryEnabled: boolean | null; // running summary: null = only with S2; true = also with other strategies; false = off
+  summaryModelId: string | null; // model that writes the summary; null = memory.summaryModel from models.json
 }
 
 export interface SettingsStore {
@@ -22,6 +24,8 @@ type Row = {
   temperature: number | null;
   delete_mode: DeleteMode | null;
   strategy_id: string | null;
+  summary_enabled: number | null;
+  summary_model_id: string | null;
 };
 
 export class SqliteSettingsStore implements SettingsStore {
@@ -30,16 +34,18 @@ export class SqliteSettingsStore implements SettingsStore {
 
   constructor(db: DatabaseSync) {
     this.select = db.prepare(
-      'SELECT model_id, temperature, delete_mode, strategy_id FROM conversation_settings WHERE conversation_id = ?',
+      'SELECT model_id, temperature, delete_mode, strategy_id, summary_enabled, summary_model_id FROM conversation_settings WHERE conversation_id = ?',
     );
     this.upsert = db.prepare(`
-      INSERT INTO conversation_settings (conversation_id, model_id, temperature, delete_mode, strategy_id, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO conversation_settings (conversation_id, model_id, temperature, delete_mode, strategy_id, summary_enabled, summary_model_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (conversation_id) DO UPDATE SET
         model_id = excluded.model_id,
         temperature = excluded.temperature,
         delete_mode = excluded.delete_mode,
         strategy_id = excluded.strategy_id,
+        summary_enabled = excluded.summary_enabled,
+        summary_model_id = excluded.summary_model_id,
         updated_at = excluded.updated_at
     `);
   }
@@ -51,6 +57,8 @@ export class SqliteSettingsStore implements SettingsStore {
       temperature: row?.temperature ?? null,
       deleteMode: row?.delete_mode ?? null,
       strategyId: row?.strategy_id ?? null,
+      summaryEnabled: row?.summary_enabled === null || row?.summary_enabled === undefined ? null : row.summary_enabled === 1,
+      summaryModelId: row?.summary_model_id ?? null,
     };
   }
 
@@ -62,6 +70,8 @@ export class SqliteSettingsStore implements SettingsStore {
       next.temperature,
       next.deleteMode,
       next.strategyId,
+      next.summaryEnabled === null ? null : next.summaryEnabled ? 1 : 0,
+      next.summaryModelId,
       new Date().toISOString(),
     );
     return next;

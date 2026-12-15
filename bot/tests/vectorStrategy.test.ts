@@ -165,7 +165,7 @@ test('S3 refuses a topK below 1', () => {
 });
 
 test('registry: S3 is offered only with embedding services; all ids are known to the config check', () => {
-  assert.deepEqual(createStrategies().map((s) => s.id), ['none', 'last-n']);
+  assert.deepEqual(createStrategies().map((s) => s.id), ['none', 'last-n', 'summary']);
   const { embedder } = fakeEmbedder();
   const db = openDatabase(':memory:');
   const strategies = createStrategies(
@@ -173,8 +173,8 @@ test('registry: S3 is offered only with embedding services; all ids are known to
     { vector: { embedder, store: new SqliteEmbeddingStore(db), runs: new SqliteRunStore(db), tokenCounter: { count: (t) => t.length } } },
   );
   assert.deepEqual(strategies.map((s) => s.id), [...STRATEGY_IDS]);
-  assert.deepEqual(strategies.map((s) => s.label), ['S0', 'S1', 'S3']);
-  assert.match(strategies[2]?.description ?? '', /the 3 older messages/); // topK from the config
+  assert.deepEqual(strategies.map((s) => s.label), ['S0', 'S1', 'S2', 'S3']);
+  assert.match(strategies[3]?.description ?? '', /the 3 older messages/); // topK from the config
 });
 
 test('!memory options are parsed Linux style', () => {

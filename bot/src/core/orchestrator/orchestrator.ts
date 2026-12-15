@@ -7,7 +7,7 @@ import { CommandHandlers } from './commandHandlers.js';
 import { parseCommand } from './commands.js';
 import { resolveActiveModel, resolveStrategy, resolveTemperature, type OrchestratorDeps } from './deps.js';
 import type { MessageAuthor } from '../conversation/types.js';
-import { buildMemoryContext, type MemoryContext } from './memory.js';
+import { buildMemoryContext, runStrategyLabel, startSummaryUpdate, type MemoryContext } from './memory.js';
 import { KeyedQueue } from './queue.js';
 
 export type { OrchestratorDeps } from './deps.js';
@@ -87,7 +87,7 @@ export class Orchestrator {
       kind: 'answer' as const,
       modelId: modelConfig.id,
       providerModel: modelConfig.model,
-      strategy: context.fallbackReason === null ? strategy.id : `${strategy.id}:fallback`,
+      strategy: runStrategyLabel(strategy, context),
       temperature,
       estInputTokens: context.estimatedTokens,
       promptChars: promptText.length,
@@ -136,14 +136,25 @@ export class Orchestrator {
       error: null,
     });
 
-    // Memory maintenance in the background: embed the new messages. Not awaited, so the user
-    // never waits for it; failures are logged and retried with the next message (catch-up).
+    // Memory maintenance. Sessions: quick database work, done now (no model call).
+    // Embeddings: in the background, not awaited, so the user never waits for them.
+    // Failures are logged and caught up with the next message; they never cost the user the reply.
+    this.buildSessions(conversationId);
     this.startIndexing(conversationId);
+    startSummaryUpdate(this.deps, conversationId); // only if the chat uses the running summary
 
     // Check again with this call included: warn when a limit is close, or say that it is now reached
     const limitsAfter = this.checkDailyLimits(conversationId, activeModel);
     const notes = limitsAfter.allowed ? limitsAfter.warnings : [limitsAfter.blockedReason ?? ''];
     return notes.length > 0 ? `${replyText}\n\n_Note: ${notes.join(' ')}_` : replyText;
+  }
+
+  private buildSessions(conversationId: string): void {
+    try {
+      this.deps.sessions?.build(conversationId);
+    } catch (err) {
+      console.error(`Building sessions for ${conversationId} failed`, err);
+    }
   }
 
   private startIndexing(conversationId: string): void {

@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | S0 | No memory | Only the recency window | - | Lower baseline |
 | S1 | Last-N | Newest messages that fit | - | Main baseline (done) |
-| S2 | Rolling summary | Summary of older messages + newest | LLM for summaries | Classic comparison |
+| S2 | Rolling summary (implemented) | Summary of older messages + newest | LLM for summaries | Classic comparison |
 | S3 | Vector retrieval | Messages most similar to the question | Embedding model | "Vectors only" |
 | S4 | EGM - Event Graph Memory | Relevant events + their entities and links + sources | Extractor LLM + embeddings for events | "Graph" (main contribution) |
 | S5 | VEGM - Vector Event Graph Memory | EGM + raw session nodes | All of the above | "Vectors + graph" (main contribution) |
@@ -28,11 +28,21 @@ Weakness the study expects to show: a fact from early in the conversation disapp
 
 ## 3. S2 - Rolling summary
 
-When the unsummarised part exceeds a threshold, a model writes or updates a short summary. Prompt = summary + newest messages.
+**Implemented in v1.7.0** (`bot/src/core/memory/summary.ts`, `bot/src/core/summaries/`). Decided by the student (2026-12-15):
 
-Interesting for model switching: the summary is written by one model and read by another (cross-model effect). Two variants to consider: summary written by the active model, or by a fixed summariser model.
+- **Rolling:** new version = model(previous version + the next older messages not covered yet). Older = outside the recency window; the window is never summarized, because it is sent raw anyway.
+- **When:** in the background after an answer, once about `memory.summaryChunkTokens` (default 2000) of older messages are not covered; a long backlog (e.g. after switching a chat to S2) is summarized in chunks of that size, one model call each, at most 2 calls per answer, and never beyond 80% of the model's daily quota (the rest is kept for answers). Target length `memory.summaryMaxTokens` (default 600), asked for in the prompt; a longer summary is cut at twice the target.
+- **Who writes it:** `memory.summaryModel` (default `groq-gpt-oss-20b`), changeable per chat with `!summary model <name>`; each version records its model (cross-model effect: written by one model, read by another).
+- **Prompt:** system prompt, then the summary as a **labelled user message** (never a system message: it is written from what users typed), then every message after the summary that fits, in order. Until the first version exists, S2 behaves like S1.
+- **Add-on:** `!summary on` sends the summary with any other strategy too (runs then say e.g. `vector+summary`); S2 always uses it.
+- **Stored:** every version (table `summaries`, migration 9; saved only if its messages are still active, so `!new` during an update leaves nothing behind), so the analysis can follow how facts survive or get lost from version to version. Each call is a run (`kind = index`, `strategy = summary:update`, temperature 0). A failed call keeps the previous version; the next answer tries again. Versions from before `!new` are kept but never used; deleting a covered message deletes the versions that contain it.
+- One message longer than a chunk is cut to about the chunk size in the summary prompt (stays stored in full).
 
-Cheap variant: a session node's optional summary (S5) can serve as the summary, so S2 may share code with S5.
+Expected weaknesses: details are compressed away (numbers, exact wording); drift - every rewrite can lose or distort a fact, and errors carry into all later versions; an extra model call per chunk (cost, free-tier quota). Expected strength: updated facts can be kept as one current value ("budget: 700 (earlier 500)").
+
+With an add-on, an older message can reach the model twice (in the summary and as a retrieved message); this is accepted and visible in `!memory`. S1 + summary repeats the covered messages whenever they fit, so the meaningful add-ons are S0 + summary and S3 + summary (and S4/S5 later).
+
+Not built: user corrections of the summary (proposed as separate "pinned notes", see `docs/decisions.md`).
 
 ## 4. S3 - Vector retrieval
 
@@ -129,6 +139,8 @@ Answering searches **both** levels: events give precise current facts; session n
 
 Not fixed clock windows (they cut topics arbitrarily). A session closes after an **inactivity gap** (no messages for X minutes) or when it reaches a **size cap** (about N tokens). X and N are configuration values and can be varied as an experiment parameter. Topic-shift detection is future work.
 
+**Built in v1.6.0** (`bot/src/core/sessions/`): X = 30 minutes, N = 2000 tokens; `!new` also closes a session. Session vectors and the S5 strategy itself come later.
+
 Sessions are stored as database rows, not as separate files.
 
 ### Packing rule (avoid duplicates)
@@ -162,8 +174,8 @@ Sessions are stored as database rows, not as separate files.
 
 1. S1 last-N - done.
 2. S3 vector retrieval - done (embeddings v1.4.0, retrieval v1.5.0).
-3. S4 EGM - adds extraction and the graph.
-4. S5 VEGM - connects 2 and 3 (small step at that point).
-5. S2 summary - cheap, last or as a session-node variant.
+3. S2 rolling summary - done (v1.7.0, built earlier than planned because it was cheap and also works as an add-on).
+4. S4 EGM - adds extraction and the graph.
+5. S5 VEGM - connects S3 and S4 (small step at that point).
 
-Minimum for a defendable study: S0, S1, S3, S4, S5. If time runs short, S2 is cut first.
+Minimum for a defendable study: S0, S1, S3, S4, S5; S2 is now available as a classic comparison.

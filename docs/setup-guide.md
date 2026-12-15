@@ -78,7 +78,7 @@ Install once, as one line (needs `zstd`): `sudo apt-get update && sudo apt-get i
 
 ```
 npm run typecheck            # expect no output (no errors)
-npm test                     # expect: # fail 0 (about 173 tests)
+npm test                     # expect: # fail 0 (about 227 tests)
 npm run dev                  # starts the bot; restarts when files change
 ```
 
@@ -107,7 +107,8 @@ Open a direct message with the bot in Mattermost.
 | `!start` | Bot version and the list of commands (same as `!help` / `!commands`) |
 | `!memory` / `!memory <question>` / `!memory -a <question>` / `!memory -h` | Read-only preview of the memory: which stored messages the next answer would receive (and why: `similar 0.82` for S3), tokens used of the budget, what is not sent, how many are archived / the same for this question (not stored, no model called) / also every candidate S3 ranked, with its score / help (`--all`, `--help`; `--` before a question that starts with `-`) |
 | `!settings` | Model, temperature, memory strategy, system prompt |
-| `!strategy` / `!strategy none` (or `S0`) / `!strategy last-n` (or `S1`) / `!strategy vector` (or `S3`, needs embeddings) / `!strategy default` | List memory strategies / switch this chat (the stored history is kept; only what is sent changes) / back to the default (`memory.defaultStrategy` in `models.json`) |
+| `!strategy` / `!strategy none` (or `S0`) / `!strategy last-n` (or `S1`) / `!strategy summary` (or `S2`) / `!strategy vector` (or `S3`, needs embeddings) / `!strategy default` | List memory strategies / switch this chat (the stored history is kept; only what is sent changes) / back to the default (`memory.defaultStrategy` in `models.json`) |
+| `!summary` / `!summary on` / `!summary off` / `!summary default` / `!summary model <name>` / `!summary model default` / `!summary -h` | The running summary of older messages (S2 always uses it): status, covered messages and the current text / also send it with the current strategy (e.g. S3 + summary) / stop / back to "only with S2" / which model writes this chat's summary / back to `memory.summaryModel` / help. Changes are recorded as events. |
 | `!temperature` / `!temperature 0.3` / `!temperature default` | Show / set (0 to 2) / reset the temperature for this chat |
 | `!model` / `!model groq-qwen3.8-27b` / `!model default` | List models / switch this chat to another model (history is kept) / back to the default |
 | `!usage` | All usage numbers and limits |
@@ -117,7 +118,7 @@ Open a direct message with the bot in Mattermost.
 | `!new` | Start a new conversation. The old messages are archived (default) or deleted, see `!deletemode`; settings and usage records are kept |
 | `!deletemode` / `!deletemode keep` / `!deletemode delete` / `!deletemode default` | Show / archive old messages on `!new` (kept for research, never sent to the model) / delete them on `!new` / back to the default (`defaultDeleteMode` in `models.json`) |
 
-Memory settings are in the `memory` block of `bot/models.json` (optional): `defaultStrategy` (`none`, `last-n`, or `vector` if the `embedding` block is enabled), `recentWindow` (how many newest messages every strategy gets first, default 4) and `topK` (S3: how many similar older messages are added, default 8). S3 needs Ollama running with `bge-m3`; if it is down, S3 answers with the recency window only.
+Memory settings are in the `memory` block of `bot/models.json` (optional): `defaultStrategy` (`none`, `last-n`, or `vector` if the `embedding` block is enabled), `recentWindow` (how many newest messages every strategy gets first, default 4) `topK` (S3: how many similar older messages are added, default 8), `sessionGapMinutes` and `sessionMaxTokens` (sessions for S5: a pause longer than the gap or reaching the size cap starts a new session; defaults 30 and 2000), `summaryModel` (the model that writes running summaries, default `groq-gpt-oss-20b`; `null` = the default chat model), `summaryChunkTokens` (update once this many tokens of older messages are not covered, default 2000, 100-20000) and `summaryMaxTokens` (target summary length, default 600, 50-4000); chunk + 2 x length + about 500 must fit into the summary model's context minus its reply limit (also checked by `!summary model`). Summary calls count toward the model's daily quota (since v1.7.0, like every call to the provider), stop at `limits.warnAtFraction` of it so the rest stays for answers, and make at most 2 calls per update. S3 needs Ollama running with `bge-m3`; if it is down, S3 answers with the recency window only.
 
 Daily limits are set in `bot/models.json`: `requestsPerDay` and `tokensPerDay` per model (free-tier quotas, shared by all chats) and `limits` for each chat (`tokensPerDayPerConversation`, `usdPerDayPerConversation`, `warnAtFraction`). `null` means no limit. Days are UTC days (reset at 04:00 Yerevan time).
 

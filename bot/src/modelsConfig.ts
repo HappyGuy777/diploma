@@ -5,6 +5,7 @@ import type { ModelConfig, ModelsConfig, ProviderConfig } from './core/models/re
 import type { ConversationLimits } from './core/usage/limits.js';
 import { DEFAULT_MEMORY_CONFIG, EMBEDDING_STRATEGY_IDS, STRATEGY_IDS, type MemoryConfig } from './core/memory/registry.js';
 import type { EmbeddingConfig } from './core/embeddings/ollama.js';
+import { summaryCallTokens } from './core/summaries/summarizer.js';
 
 // ---------- models.json loading with clear error messages ----------
 
@@ -52,7 +53,28 @@ function parseMemory(raw: unknown): MemoryConfig {
   if (!Number.isInteger(topK) || topK < 1 || topK > 50) {
     throw new Error(`${where}: "topK" must be a whole number from 1 to 50`);
   }
-  return { defaultStrategy, recentWindow, topK };
+  const sessionGapMinutes =
+    raw['sessionGapMinutes'] === undefined ? DEFAULT_MEMORY_CONFIG.sessionGapMinutes : readNumber(raw, 'sessionGapMinutes', where);
+  if (!Number.isInteger(sessionGapMinutes) || sessionGapMinutes < 1 || sessionGapMinutes > 1440) {
+    throw new Error(`${where}: "sessionGapMinutes" must be a whole number from 1 to 1440 (one day)`);
+  }
+  const sessionMaxTokens =
+    raw['sessionMaxTokens'] === undefined ? DEFAULT_MEMORY_CONFIG.sessionMaxTokens : readNumber(raw, 'sessionMaxTokens', where);
+  if (!Number.isInteger(sessionMaxTokens) || sessionMaxTokens < 100 || sessionMaxTokens > 100_000) {
+    throw new Error(`${where}: "sessionMaxTokens" must be a whole number from 100 to 100000`);
+  }
+  const summaryModel = raw['summaryModel'] === undefined || raw['summaryModel'] === null ? null : readString(raw, 'summaryModel', where);
+  const summaryChunkTokens =
+    raw['summaryChunkTokens'] === undefined ? DEFAULT_MEMORY_CONFIG.summaryChunkTokens : readNumber(raw, 'summaryChunkTokens', where);
+  if (!Number.isInteger(summaryChunkTokens) || summaryChunkTokens < 100 || summaryChunkTokens > 20_000) {
+    throw new Error(`${where}: "summaryChunkTokens" must be a whole number from 100 to 20000`);
+  }
+  const summaryMaxTokens =
+    raw['summaryMaxTokens'] === undefined ? DEFAULT_MEMORY_CONFIG.summaryMaxTokens : readNumber(raw, 'summaryMaxTokens', where);
+  if (!Number.isInteger(summaryMaxTokens) || summaryMaxTokens < 50 || summaryMaxTokens > 4000) {
+    throw new Error(`${where}: "summaryMaxTokens" must be a whole number from 50 to 4000`);
+  }
+  return { defaultStrategy, recentWindow, topK, sessionGapMinutes, sessionMaxTokens, summaryModel, summaryChunkTokens, summaryMaxTokens };
 }
 
 // Optional "embedding" block (local Ollama). Missing = no embeddings.
@@ -157,6 +179,15 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
 
   const memory = parseMemory(raw['memory']);
   const embedding = parseEmbedding(raw['embedding']);
+  // The summary model must be one of the models, and a summary call (chunk + previous summary +
+  // instructions) must fit into its context window
+  const summaryModel = models.find((m) => m.id === (memory.summaryModel ?? defaultModel));
+  if (!summaryModel) throw new Error(`${where}: "memory.summaryModel" "${memory.summaryModel}" is not in the models list`);
+  if (summaryCallTokens({ chunkTokens: memory.summaryChunkTokens, maxTokens: memory.summaryMaxTokens }) > summaryModel.contextTokens - summaryModel.maxOutputTokens) {
+    throw new Error(
+      `${where}: "memory.summaryChunkTokens" + 2 x "summaryMaxTokens" (+ about 500 for instructions) must fit into the context of "${summaryModel.id}" (${summaryModel.contextTokens} - ${summaryModel.maxOutputTokens} for its reply)`,
+    );
+  }
   // A default strategy that searches by meaning (S3) cannot work without embeddings
   if (EMBEDDING_STRATEGY_IDS.includes(memory.defaultStrategy) && !embedding?.enabled) {
     throw new Error(`${where}: "memory.defaultStrategy" "${memory.defaultStrategy}" needs an enabled "embedding" block`);

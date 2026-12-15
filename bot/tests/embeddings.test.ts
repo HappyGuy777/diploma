@@ -210,7 +210,7 @@ test('indexer: two calls at once for one conversation do not embed the same mess
 
 // ---------- fixes from the independent review ----------
 
-test('regression: index runs do not count toward daily limits or usage (answers only)', () => {
+test('regression: index runs stay out of chat usage, but count toward the model quota (v1.7.0: a provider counts every call)', () => {
   const { runs } = setupDb();
   const base = { conversationId: 'c', modelId: 'm', providerModel: 'p', strategy: 's', temperature: null, estInputTokens: 10,
     inputTokens: 100, outputTokens: 0, costUsd: 0, latencyMs: 1, status: 'ok' as const, error: null };
@@ -219,8 +219,9 @@ test('regression: index runs do not count toward daily limits or usage (answers 
   runs.add({ ...base, kind: 'index', modelId: 'bge-m3', status: 'error' });
   assert.equal(runs.conversationTotals('c').requests, 1);
   assert.equal(runs.conversationTotals('c').inputTokens, 100);
-  assert.equal(runs.modelTotals('bge-m3', '0000').requests, 0);
-  assert.deepEqual(runs.requestsByModel('0000').map((r) => r.modelId), ['m']);
+  assert.equal(runs.modelTotals('bge-m3', '0000').requests, 2);
+  assert.equal(runs.modelTotals('m', '0000').requests, 1);
+  assert.deepEqual(runs.requestsByModel('0000').map((r) => r.modelId).sort(), ['bge-m3', 'm']);
 });
 
 test('regression: a batch that times out is split, so one slow message does not block the conversation', async () => {

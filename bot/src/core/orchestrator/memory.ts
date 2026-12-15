@@ -1,9 +1,9 @@
 import type { Message } from '../conversation/types.js';
 import { ContextTooLargeError, packContext, type PackedContext } from '../memory/packer.js';
-import type { MemoryItem, MemoryStrategy, Ranking, SelectInput } from '../memory/types.js';
+import type { MemoryItem, MemoryStrategy, Ranking, SelectInput, SummaryItem } from '../memory/types.js';
 import { EmbeddingError } from '../embeddings/types.js';
 import type { AvailableModel } from '../models/registry.js';
-import { memoryConfig, resolveActiveModel, resolveStrategy, type OrchestratorDeps } from './deps.js';
+import { memoryConfig, resolveActiveModel, resolveStrategy, summaryActive, summaryModelId, type OrchestratorDeps } from './deps.js';
 
 // What the request is about (all optional)
 export interface MemoryQuery {
@@ -18,6 +18,30 @@ export interface MemoryContext extends PackedContext {
   // recency window is sent. null = the strategy worked normally.
   fallbackReason: string | null;
   ranking: Ranking | null; // the full ranking, when asked for and the strategy ranks
+  summaryActive: boolean; // the running summary is on for this chat (S2 or `!summary on`)
+  summary: SummaryItem | null; // the summary version offered (null = off, or none written yet)
+}
+
+// The strategy name recorded in the run: "summary" (S2), "vector+summary" (an add-on),
+// "<...>:fallback" when the strategy could not search. Experiments group answers by it.
+export function runStrategyLabel(strategy: MemoryStrategy, context: MemoryContext): string {
+  const withSummary = context.summaryActive && !strategy.usesSummary ? '+summary' : '';
+  return `${strategy.id}${withSummary}${context.fallbackReason === null ? '' : ':fallback'}`;
+}
+
+// Starts a summary update in the background if the chat uses the summary (after an answer, and
+// when a chat switches to S2 or turns the summary on). Never awaited; failures are logged.
+export function startSummaryUpdate(deps: OrchestratorDeps, conversationId: string): void {
+  const summarizer = deps.summarizer;
+  if (!summarizer || !summaryActive(deps, conversationId, resolveStrategy(deps, conversationId))) return;
+  const modelId = summaryModelId(deps, conversationId);
+  if (!modelId) return;
+  void summarizer
+    .update(conversationId, modelId)
+    .then((result) => {
+      if (result.error) console.error(`Summary of ${conversationId} not updated: ${result.error}`);
+    })
+    .catch((err) => console.error(`Summary of ${conversationId} failed`, err));
 }
 
 // What the active memory strategy selects from the stored history for one model call:
@@ -44,6 +68,12 @@ export async function buildMemoryContext(
     ...(query.preview ? { preview: true } : {}),
   };
 
+  // The running summary (S2, or added to another strategy with `!summary on`): offered first after
+  // the recency window; S2 then offers only the messages it does not cover
+  const withSummary = summaryActive(deps, conversationId, strategy);
+  const summary = withSummary ? summaryItemFor(deps, history) : null;
+  if (summary) input.summarizedThroughId = summary.throughMessageId;
+
   let items: MemoryItem[] = [];
   let ranking: Ranking | null = null;
   let fallbackReason: string | null = null;
@@ -62,14 +92,29 @@ export async function buildMemoryContext(
     fallbackReason = err.message;
   }
 
-  const packed = packContext(history, items, {
+  const packed = packContext(history, summary ? [summary, ...items] : items, {
     contextWindowTokens: model.config.contextTokens,
     replyReserveTokens: model.config.maxOutputTokens,
     counter: deps.tokenCounter,
     systemPrompt: deps.systemPrompt,
     recentWindow,
   });
-  return { ...packed, fallbackReason, ranking };
+  return { ...packed, fallbackReason, ranking, summaryActive: withSummary, summary };
+}
+
+function summaryItemFor(deps: OrchestratorDeps, history: Message[]): SummaryItem | null {
+  const version = deps.summarizer?.current(history[0]?.conversationId ?? '', history);
+  if (!version) return null;
+  return {
+    kind: 'summary',
+    summaryId: version.id,
+    text: version.content,
+    firstMessageId: version.firstMessageId,
+    throughMessageId: version.throughMessageId,
+    modelId: version.modelId,
+    sourceMessageIds: history.filter((m) => m.id >= version.firstMessageId && m.id <= version.throughMessageId).map((m) => m.id),
+    reason: 'summary',
+  };
 }
 
 const MAX_SHOWN_MESSAGES = 40; // keeps the reply well below Mattermost's post size limit
@@ -88,7 +133,8 @@ export async function memoryPreviewText(deps: OrchestratorDeps, conversationId: 
   const stored = deps.conversations.getMessages(conversationId);
   const archived = deps.conversations.countArchived(conversationId);
   const activeStrategy = resolveStrategy(deps, conversationId);
-  const strategy = `\`${activeStrategy.id}\` (${activeStrategy.label})`;
+  const addOn = !activeStrategy.usesSummary && summaryActive(deps, conversationId, activeStrategy) ? ' + running summary' : '';
+  const strategy = `\`${activeStrategy.id}\` (${activeStrategy.label})${addOn}`;
   const archivedNote =
     archived > 0 ? `\n${archived} archived message(s) from before \`!new\` are stored but never sent to the model.` : '';
   const question = options.question?.trim() ? options.question.trim() : undefined;
@@ -122,7 +168,8 @@ export async function memoryPreviewText(deps: OrchestratorDeps, conversationId: 
 
   // The selected messages in chronological order, numbered by their position in the history
   // (for S1 an unbroken run of the newest; for S3 also scattered older messages, with their score)
-  const reasons = new Map(context.included.map((item) => [item.message.id, item.reason]));
+  const reasons = new Map(context.included.flatMap((item) => (item.kind === 'message' ? [[item.message.id, item.reason] as const] : [])));
+  const sentSummary = context.included.find((item) => item.kind === 'summary');
   const numberOf = new Map(history.map((message, index) => [message.id, index < stored.length ? String(index + 1) : 'next']));
   const sent = history.filter((message) => reasons.has(message.id));
   const sentStored = sent.filter((message) => message.id !== PREVIEW_QUESTION_ID).length;
@@ -136,20 +183,32 @@ export async function memoryPreviewText(deps: OrchestratorDeps, conversationId: 
     return `[${numberOf.get(message.id)}] ${who(message)}${why}: ${previewOf(message.content, MAX_SHOWN_CHARS)}`;
   });
 
+  // The summary goes first in the block (it is sent right after the system prompt)
+  if (sentSummary?.kind === 'summary') {
+    const range = `${numberOf.get(sentSummary.firstMessageId) ?? '?'}-${numberOf.get(sentSummary.throughMessageId) ?? '?'}`;
+    lines.unshift(`[summary of ${range}] (${sentSummary.modelId}): ${previewOf(sentSummary.text, MAX_SHOWN_CHARS * 2)}`);
+  }
+
   const tokens = `about ${context.estimatedTokens} of ${budget} tokens (${model.config.contextTokens} context − ${model.config.maxOutputTokens} reserved for the reply)`;
   const notSent = stored.length - sentStored;
+  const coveredOnly = sentSummary?.kind === 'summary' ? sentSummary.sourceMessageIds.filter((id) => !reasons.has(id)).length : 0;
+  const plus = sentSummary ? ' + the running summary' : '';
   return [
     header,
     question === undefined
-      ? `Sent with your next message: system prompt + ${sentStored} of ${stored.length} stored message(s), ${tokens}.`
-      : `Sent with this question: system prompt + the question + ${sentStored} of ${stored.length} stored message(s), ${tokens}.`,
+      ? `Sent with your next message: system prompt${plus} + ${sentStored} of ${stored.length} stored message(s), ${tokens}.`
+      : `Sent with this question: system prompt${plus} + the question + ${sentStored} of ${stored.length} stored message(s), ${tokens}.`,
     notSent === 0
       ? 'All stored messages fit.'
-      : activeStrategy.needsQuestion
-        ? `${notSent} stored message(s) are not sent: not selected, or no room left (they stay stored).`
-        : `${notSent} older message(s) no longer fit and are not sent (they stay stored).`,
+      : coveredOnly > 0
+        ? `${notSent} stored message(s) are not sent as text; ${coveredOnly} of them are covered by the summary (they all stay stored).`
+        : activeStrategy.needsQuestion
+          ? `${notSent} stored message(s) are not sent: not selected, or no room left (they stay stored).`
+          : `${notSent} older message(s) no longer fit and are not sent (they stay stored).`,
+    summaryHint(deps, context, Boolean(sentSummary)),
     question === undefined ? 'Your next message also needs room, so the oldest messages below may drop out.' : '',
     strategyHint(activeStrategy, question, context),
+    sessionsLine(deps, conversationId, stored),
     archivedNote.trim(),
     hiddenCount > 0 ? `_Showing the newest ${shown.length}; ${hiddenCount} earlier sent message(s) not shown here._` : '',
     // A code block: stored text is shown as plain text, so @mentions and Markdown in it have no effect
@@ -170,6 +229,27 @@ export const MEMORY_HELP_TEXT = [
   '- `!memory -h` (or `--help`) - this help',
   'Use `--` before a question that starts with `-`, for example `!memory -- -5 degrees?`',
 ].join('\n');
+
+// About the running summary when it is on but none is sent (not written yet, or no room)
+function summaryHint(deps: OrchestratorDeps, context: MemoryContext, sent: boolean): string {
+  if (!context.summaryActive || sent) return '';
+  if (context.summary) return 'The running summary does not fit into the budget this time.';
+  const chunk = deps.summarizer?.config.chunkTokens ?? 0;
+  return `Running summary: none yet; it is written in the background once about ${chunk} tokens of older messages are not covered (see \`!summary\`).`;
+}
+
+// One line about the sessions of the active history (built for S5; not sent to the model yet)
+function sessionsLine(deps: OrchestratorDeps, conversationId: string, stored: Message[]): string {
+  if (!deps.sessions || stored.length === 0) return '';
+  const firstActiveId = stored[0]!.id;
+  const sessions = deps.sessions.list(conversationId).filter((session) => session.firstMessageId >= firstActiveId);
+  if (sessions.length === 0) return '';
+  const closed = sessions.filter((session) => session.closedAt !== null).length;
+  const open = sessions.find((session) => session.closedAt === null);
+  const { gapMinutes, maxTokens } = deps.sessions.config;
+  const openText = open ? `, 1 open (${open.messageCount} message(s), about ${open.estTokens} tokens)` : '';
+  return `Sessions (for S5, not sent yet): ${closed} closed${openText}; a session ends after ${gapMinutes} min of silence, at about ${maxTokens} tokens, or with \`!new\`.`;
+}
 
 // The question in a preview is not stored; this id sorts it after every stored message
 const PREVIEW_QUESTION_ID = Number.MAX_SAFE_INTEGER;
@@ -214,7 +294,7 @@ function rankingText(strategy: MemoryStrategy, question: string | undefined, con
   const { ranked, selected } = context.ranking;
   if (ranked.length === 0) return '**Ranking:** no older message to compare yet (messages outside the recency window that have a vector).';
 
-  const sentIds = new Set(context.included.map((item) => item.message.id));
+  const sentIds = new Set(context.included.flatMap((item) => (item.kind === 'message' ? [item.message.id] : [])));
   const selectedIds = new Set(selected.map((item) => item.message.id));
   const shown = ranked.slice(0, MAX_RANKED_SHOWN);
   const lines = shown.map((item) => {

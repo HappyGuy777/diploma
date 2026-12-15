@@ -3,6 +3,84 @@
 All changes to the project, newest first. Each entry: what changed, why, and which files.
 From v1.1.0 on, every entry heading names the bot version (`"version"` in `bot/package.json`), which `!start` / `!help` show; `npm run check:docs` fails if the newest entry and `bot/package.json` disagree. New feature: raise the middle number (1.1.0 -> 1.2.0); fix only: raise the last number (1.1.0 -> 1.1.1).
 
+## 2026-12-15 - v1.7.0 - S2 rolling summary, `!summary`, migration 9
+
+**Why:** the student asked for the automatic summary now (it was planned for M4c "if time allows"): it is cheap to build and gives the experiments a classic comparison. Design by the student (2026-12-15): a rolling summary combined with S1 (previous summary + new messages), written by `groq-gpt-oss-20b` by default and changeable per chat, updated every ~2000 tokens with a summary of at most ~600, kept only for chats that use it, and usable as an add-on to any strategy.
+
+**Added**
+- S2 `summary` - `bot/src/core/memory/summary.ts`: the summary, then every message after it that fits (like S1 until a first summary exists). `!strategy summary` / `!strategy S2`.
+- `bot/src/core/summaries/`: `SqliteSummaryStore` and `Summarizer`. After an answer, in the background, when about `summaryChunkTokens` of messages outside the recency window are not covered: new version = model(previous version + next chunk); a backlog takes several calls. Temperature 0, the model's own reply limit. Every call is a run (`kind = index`, `strategy = summary:update`); a failed or empty reply keeps the previous version and is retried after the next answer. One job per conversation at a time.
+- Migration 9: `summaries` table (every version, the message range it covers, the model that wrote it); a trigger deletes the versions that cover a deleted message; `conversation_settings.summary_enabled` and `summary_model_id`.
+- The summary is sent as a labelled **user** message right after the system prompt, never as a system message (it is written from user text).
+- Add-on: `!summary on` sends the summary with the current strategy too; runs are named `<strategy>+summary` (e.g. `vector+summary`, `last-n+summary`).
+- `!summary` (status: state, writer, version, covered messages, the text in a code block), `on` / `off` / `default`, `model <name>` / `model default`, `-h`; changes are recorded as `summary_change` events. Switching to S2 or turning the summary on starts a catch-up. `!memory` shows the summary that would be sent; `!settings` shows the summary line.
+- `memory.summaryModel` (default `groq-gpt-oss-20b`), `memory.summaryChunkTokens` (default 2000, 100-20000), `memory.summaryMaxTokens` (default 600, 50-4000) in `models.json`; the summary model must be in the models list and a summary call must fit into its context.
+- A single message longer than a chunk is cut in the summary prompt (`[...cut]`; the stored message is unchanged), so one huge paste cannot block all later updates.
+- `Summarizer.whenIdle()` (waits for the background work of a chat; used by tests).
+- 35 tests (`summaries.test.ts` new: chunk threshold, window never summarized, rolling update, backlog in chunks, provider error and retry, empty reply, unknown model, shared jobs, huge message, code-point-safe cut, versions before `!new`, S2 selection, packer order/role/dedupe/budget, S2 end to end, add-on with run names and events, `!summary` on/off with S2, `!summary model`, status, `!memory` line and catch-up on switch, no summarizer, two security tests (injected instructions stay user data; ``` cannot break the status code block), config validation, upgrade to migration 9 with trigger, settings; plus 9 regression tests for the review fixes below). Total 227.
+- `docs/decisions.md`: the S2 decisions; the student's idea of user-correctable summaries ("pinned notes") under "Proposed" (not built: human corrections would mix into S2's results).
+
+**Changed (student to confirm):** per-model daily quotas (`requestsPerDay`, `tokensPerDay`) and `!requests` now count **every** call to the model, including summary calls (`kind = index`), because a provider's free quota counts every request. Per-chat limits and `!usage` / `!tokens` / `!money` per chat still count answers only (v1.4.0 decision).
+
+**Fixed (independent review, before commit):**
+- `!new` (especially in delete mode) while a summary was being written could save a summary of the deleted messages and keep sending further chunks of them to the model. Now a version is saved only if its first and last messages are still active (one SQL statement), and the history is read again before every call.
+- Summary calls could use up a model's daily quota (they count toward it since this version) and then block every answer on that model. Now they stop at `limits.warnAtFraction` (0.8) of `requestsPerDay` / `tokensPerDay`, and one update makes at most 2 calls (a backlog is worked off over several answers).
+- A model that ignores the target length could grow the summary until it no longer fit into the summary call or the answer's budget. The summary (and the previous one in the next prompt) is now cut at twice the target (`[...cut]`); the models.json check is now chunk + 2 x length + 500, and `!summary model` refuses a model that is too small.
+- The label said the covered messages are "not shown below", which is wrong for add-ons (S1 + summary, S3 + summary can repeat them); now neutral.
+- A per-chat summary model removed from `models.json` now falls back to the default instead of failing after every answer; an unknown model name is cut by code point.
+- The e2e test's config (4000-token fake models) gets a smaller summary chunk, because of the stricter check.
+
+**Fixed (tests):** the v7 database fixture in the migration-8 test lacked `conversation_settings`, which every real version-7 database has.
+
+**Not verified:** S2 and `!summary` in the live bot with Groq (summary quality, gpt-oss reasoning tokens with the 2048 reply limit, latency); summary drift over many updates (research question, M5); a summary as a user message followed by another user message with models whose chat template requires strict user/assistant alternation (e.g. Gemma through OpenRouter; the same already happens after a failed answer).
+
+**Known limits (not changed):** a summary call already sent when `!new` deletes the messages cannot be recalled (at most one call); per-chat token/USD limits do not count summary calls (free models now; see `docs/decisions.md`); with S1 + summary the covered messages may be sent twice when the budget is large (S0 + summary or S3 + summary are the meaningful add-ons).
+
+**Security checklist:** new model-written text (the summary) goes into prompts only as a labelled user message; the summarizer is told that message text is data; `!summary` shows the text inside a code block with ``` neutralized; a model name typed by the user is echoed only after removing backticks and cutting to 40 characters. New stored data: summary versions (derived from messages, deleted with them). Summary calls go to a free-tier provider like answers do: test data only. No new dependencies or secrets.
+
+**The student must:** confirm the quota-counting change; test live (see the reply in the chat); commit.
+
+## 2026-12-15 - v1.6.0 - Session builder (for S5), migration 8
+
+**Why:** completes M4a. S5 (VEGM) uses sessions - runs of consecutive messages - as nodes. Approved by the student (2026-12-15): inactivity gap 30 minutes, size cap 2000 tokens, migration 8. Session vectors and their use in a strategy come with S5.
+
+**Added**
+- Migration 8: `sessions` table (message id range, message count, estimated tokens, start, end, closed at, close reason `gap` / `size` / `new`); triggers: deleting a message deletes its session, deleting a session deletes its vector. The session text is not copied (it is read from the messages; messages stay the source of truth).
+- `bot/src/core/sessions/`: `SqliteSessionStore` (`store.ts`), `SessionBuilder` (`builder.ts`). One build is one transaction; catch-up like the indexer; boundaries use the messages' own times, so rebuilding gives the same sessions. A gap-closed session counts as closed when the gap ran out.
+- Sessions are built after every answer (quick database work, no model call, no run) and when `!new` restarts a chat (the open session closes as `new`); a backfill at start groups old messages and closes sessions that became idle while the bot was off.
+- `memory.sessionGapMinutes` (default 30, 1-1440) and `memory.sessionMaxTokens` (default 2000, 100-100000) in `models.json`.
+- `!memory` shows one line about the sessions of the current conversation.
+- `docs/thesis/project-overview-hy.md`: Armenian summary of the README for the supervisor (original idea from the pitch, what changed since and why, strategies, scope, architecture, status).
+- 19 tests (`sessions.test.ts` new: gap, exact gap, size cap, single big message, catch-up, idle close, `!new`, two `!new` in a row, rebuild from scratch gives the same sessions, other chats' ids in between, delete triggers, backfill, rollback, savepoint inside a caller's transaction, config, upgrade from version 7; `orchestrator.test.ts`: sessions after answers, `!new` in both modes, `!memory`, a failing builder does not cost the reply, failed answer before `!new`; `models.test.ts`). Total 192.
+
+**Fixed**
+- `SqliteConversationStore.addMessage` ignored the injected clock (`new Date()`), while `archive()` used it; now both use the same clock (needed for session times in tests; no change for the running bot).
+
+**Fixed (independent review, before commit):**
+- Messages not grouped yet when `!new` archived them (e.g. after a failed answer) were left outside every session for good. The builder now walks archived messages too and puts a `new` boundary where the archive time changes; as a result, sessions can be rebuilt from scratch (delete the rows, build again) with the same result.
+- A failing session backfill at start would have stopped the bot; now it is logged.
+- Builds use a savepoint, so they also work inside a caller's transaction.
+- One rule for closing times (`gap`: last message + gap; `size`: last message; `new`: archive time); session ranges are documented as per conversation (ids of other chats may lie in between).
+- Tests that checked too little (the `!memory` session line after `!new`, upgrade objects, config bounds).
+
+**Not verified:** sessions in the live bot (check with `!memory` after a few messages, and after a pause longer than the gap).
+
+**Security checklist:** new derived data: message id ranges and token counts per session (no copied text); deleted with their messages by a trigger. No new user input, secrets or dependencies.
+
+## 2026-12-15 - v1.5.1 - Thesis outline and supervisor summary (Armenian drafts)
+
+**Why:** meeting with the supervisor on 2026-12-16; the thesis skeleton is created together (CLAUDE.md rule 12) and must follow the university requirements (README section 9, checked against the photo).
+
+**Added**
+- `docs/thesis/outline-hy.md`: proposed thesis structure in Armenian (introduction, chapters 1-3, conclusion, references, appendices), page estimates (about 40-48), who writes each part (student / technical draft), what can be written now, sources in the repository, proposed Armenian terms to confirm.
+- `docs/thesis/supervisor-2026-12-16-hy.md`: one-page summary for the supervisor (done, refined focus and relation to Zep / Graphiti, remaining plan, questions).
+
+**Terminology (decided by the student):** «համատեքստ» for context (English in brackets at the first mention), added to `docs/glossary.md`.
+
+**The student must:** read and correct both files before the meeting; confirm or change the proposed Armenian terms (then they go into `docs/glossary.md`).
+
+No code change.
+
 ## 2026-12-13 - v1.5.0 - S3 vector retrieval, `!memory` with a question and Linux-style options
 
 **Why:** M4a core: the vectors from v1.4.0 are now used. S3 finds older messages by meaning, so a fact far outside the recency window can still reach the model. Decided by the student (2026-12-13): single messages, top k = 8 in `models.json`, fallback with a marked run, `!memory -a` lists every ranked candidate.

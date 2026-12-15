@@ -121,20 +121,21 @@ export class SqliteRunStore implements RunStore {
         prompt_chars, prompt_non_ascii_share, context_messages, dropped_messages, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    // Limits and the usage commands count ANSWERS only (kind = 'answer'). Memory maintenance
-    // (kind = 'index', e.g. embeddings in the background) must never block a user or show up as
-    // replies; it stays in the runs table for the research analysis (maintenance cost, H4).
-    // Revisit when maintenance costs money (hosted extractor in M4b): it may need its own limit.
+    // Per-chat limits and usage count ANSWERS only (kind = 'answer'): memory maintenance
+    // (kind = 'index', e.g. embeddings, summaries) must never block a user or show up as replies;
+    // it stays in the runs table for the research analysis (maintenance cost, H4).
+    // Per-MODEL quotas count EVERY call to that model (answers and maintenance): the provider's
+    // free-tier quota counts summary calls too (since v1.7.0, when summaries started using a chat model).
     this.totalsByConversation = db.prepare(
       `SELECT ${TOTALS_COLUMNS} FROM runs WHERE kind = 'answer' AND conversation_id = ? AND created_at >= ?`,
     );
     this.totalsByModel = db.prepare(
-      `SELECT ${TOTALS_COLUMNS} FROM runs WHERE kind = 'answer' AND model_id = ? AND created_at >= ?`,
+      `SELECT ${TOTALS_COLUMNS} FROM runs WHERE model_id = ? AND created_at >= ?`,
     );
     this.countsByModel = db.prepare(`
       SELECT model_id, COUNT(*) AS requests,
         COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens
-      FROM runs WHERE kind = 'answer' AND created_at >= ? GROUP BY model_id ORDER BY model_id
+      FROM runs WHERE created_at >= ? GROUP BY model_id ORDER BY model_id
     `);
   }
 

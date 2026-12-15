@@ -74,6 +74,7 @@ Acceptance criteria to define up front: answer quality with correct sources; no 
 - Cross-platform person linking: one human with a Mattermost and a Telegram account becomes one `person` entity (needs a verified account-linking step, not guessing by name).
 - Matrix protocol adapter (its event-graph room model fits the event-graph memory idea).
 - Topic-shift detection for session boundaries.
+- User-correctable memory ("pinned notes"): users add facts the automatic memory lost; kept apart from the automatic summary and labelled in runs (proposed 2026-12-15, see `docs/decisions.md`).
 - Automatic model routing based on measured quality, latency and cost.
 - Usage dashboard; local-only mode; one-command Docker Compose install; open-source release.
 - Adaptation for universities (internal communication platform + AI assistant).

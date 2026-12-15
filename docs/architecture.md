@@ -39,7 +39,7 @@ Two external systems (Mattermost, model providers) are connected through **adapt
 | Conversation store | Save and load neutral messages | Change stored messages | Done, 5 tests |
 | Model registry / router (`core/models/registry.ts`) | Usable models from `models.json` + keys; active model per conversation (settings); switches recorded as events | Hard-code model names or prices | Done |
 | Memory strategies | Choose context items for a question (S1-S5) | Call a provider directly (use injected interfaces) | `MemoryStrategy` interface + shared packer done (`core/memory/`); S1 done |
-| Memory indexer | Build derived indexes after messages arrive: sessions, embeddings, events and edges | Block the reply to the user | Message embeddings done (`core/embeddings/`, v1.4.0); sessions, events later |
+| Memory indexer | Build derived indexes after messages arrive: sessions, embeddings, events and edges | Block the reply to the user | Message embeddings done (`core/embeddings/`, v1.4.0); sessions done (`core/sessions/`, v1.6.0); events later |
 | Context builder | Pack system prompt + selected items + recency window into the token budget | Exceed the budget | Done for S1, 7 tests |
 | Token counter | Estimate tokens before sending | Be trusted without calibration | Placeholder heuristic |
 | Provider adapters | Neutral messages → provider API → text + usage; temperature, max tokens, seed | Make access or budget decisions | OpenAI-compatible done and wired |
@@ -129,16 +129,17 @@ question
 |---|---|---|
 | `messages` | id, conversation_id, role, content, model_id, created_at, archived_at, author_ref, author_name (set by `!new` in keep mode; archived messages are never sent to a model) | Exists (archived_at since migration 4; author_ref, author_name since migration 5, for `said_by` in S4; NULL for older rows) |
 | `conversations` | id, platform_ref, active_model, strategy, started_at, closed_at | Not needed for now: `!new` archives with `messages.archived_at` instead |
-| `conversation_settings` | conversation_id, model_id, temperature, delete_mode (`keep`/`delete`), strategy_id, updated_at | Exists (M1, delete_mode since migration 4, strategy_id since migration 6) |
-| `conversation_events` | id, conversation_id, type (`model_switch`/`temperature_change`/`conversation_reset`/`strategy_change`), details (JSON), message_count, created_at | Exists (M2) |
+| `conversation_settings` | conversation_id, model_id, temperature, delete_mode (`keep`/`delete`), strategy_id, summary_enabled (NULL = only with S2, 1 = add-on on, 0 = off), summary_model_id, updated_at | Exists (M1, delete_mode since migration 4, strategy_id since migration 6, summary columns since migration 9) |
+| `conversation_events` | id, conversation_id, type (`model_switch`/`temperature_change`/`conversation_reset`/`strategy_change`/`summary_change`), details (JSON), message_count, created_at | Exists (M2) |
 | `runs` | id, conversation_id, kind (`answer`/`index`), model_id, provider_model, strategy, temperature, est_input_tokens, input_tokens, output_tokens, cost_usd, latency_ms, status, error, prompt_chars, prompt_non_ascii_share, context_messages, dropped_messages, created_at | Exists (M1, extended M2) |
-| `sessions` | id, conversation_id, first_message_id, last_message_id, started_at, ended_at, text, summary | Planned (S5) |
+| `sessions` | id, conversation_id, first_message_id, last_message_id, message_count, est_tokens, started_at, ended_at, closed_at, close_reason (`gap`/`size`/`new`); text read from the messages, not copied; triggers delete a session with its messages and a session's vector with the session | Exists (migration 8, v1.6.0) |
+| `summaries` | id, conversation_id, first_message_id, through_message_id, content, est_tokens, model_id, created_at; every version kept (rolling: each covers first..through); a trigger deletes the versions that cover a deleted message | Exists (migration 9, v1.7.0) |
 | `events` | id, conversation_id, type, text, entity_id, attribute, value, valid_from, valid_to (empty = current), created_at | Planned (S4) |
 | `entities` | id, conversation_id, type (`person`/`project`/`other`), name, created_at | Planned (S4) |
 | `entity_aliases` | entity_id, alias (normalised name or neutral author ref such as `mattermost:<user_id>`) | Planned (S4) |
 | `edges` | from_kind, from_id, type, to_kind, to_id (types include `about`, `said_by`) | Planned (S4, S5) |
 | `embeddings` | item_kind (`message`/`session`/`event`/`entity`), item_id, model, dims (0 = too long, skipped), vector (BLOB, 32-bit floats), created_at; a trigger deletes a message's vector with the message | Exists (migration 7); filled for messages |
-| `pinned_facts` | id, conversation_id, text, source_message_id | Optional |
+| `pinned_facts` | id, conversation_id, text, source_message_id | Optional ("pinned notes", proposed 2026-12-15, see `docs/decisions.md`) |
 
 At diploma scale (thousands of items) vector similarity can be computed in TypeScript over vectors loaded from SQLite. A SQLite vector extension can be considered later only if measurements show a need and it works with `node:sqlite` (not verified).
 

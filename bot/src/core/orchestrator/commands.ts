@@ -13,7 +13,8 @@ export type CommandName =
   | 'requests'
   | 'money'
   | 'memory'
-  | 'strategy';
+  | 'strategy'
+  | 'summary';
 
 export interface ParsedCommand {
   name: CommandName | 'unknown';
@@ -35,6 +36,7 @@ const KNOWN_COMMANDS: readonly CommandName[] = [
   'money',
   'memory',
   'strategy',
+  'summary',
 ];
 
 // Other words that mean the same command
@@ -71,6 +73,7 @@ export const COMMANDS_TEXT = [
   '- `!deletemode` - show what `!new` does; `!deletemode keep` archives old messages (kept for research, never sent to the model), `!deletemode delete` deletes them',
   '- `!memory` - read-only preview: which stored messages the next answer would receive (memory strategy, tokens, what no longer fits); `!memory <question>` previews it for a question, `!memory -a <question>` also shows every ranked candidate, `!memory -h` explains the options',
   '- `!strategy` - list memory strategies; `!strategy <name>` (e.g. `!strategy none` or `!strategy S1`) switches this chat; `!strategy default` resets',
+  '- `!summary` - the running summary (S2); `!summary on/off` adds it to another strategy; `!summary model <name>` chooses who writes it',
   '- `!settings` - current model, temperature, memory strategy, system prompt',
   '- `!temperature` - show it; `!temperature 0.3` sets it (0 to 2); `!temperature default` resets it',
   '- `!model` - list models; `!model <name>` switches this chat to another model; `!model default` resets',

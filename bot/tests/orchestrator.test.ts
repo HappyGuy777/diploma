@@ -11,6 +11,8 @@ import { MessageIndexer } from '../src/core/embeddings/indexer.js';
 import { SqliteEmbeddingStore } from '../src/core/embeddings/store.js';
 import { EmbeddingError, type Embedder } from '../src/core/embeddings/types.js';
 import { createStrategies } from '../src/core/memory/registry.js';
+import { SessionBuilder } from '../src/core/sessions/builder.js';
+import { SqliteSessionStore } from '../src/core/sessions/store.js';
 import type { ConversationLimits } from '../src/core/usage/limits.js';
 import { ProviderError, type ChatMessage, type GenerateOptions, type ModelProvider } from '../src/core/providers/types.js';
 
@@ -55,6 +57,7 @@ interface SetupOptions {
   defaultDeleteMode?: 'keep' | 'delete';
   memory?: { defaultStrategy: string; recentWindow: number; topK?: number };
   embedder?: Embedder; // given = S3 (vector) is available, with this fake embedder
+  sessions?: { gapMinutes: number; maxTokens: number }; // given = sessions are built
   indexer?: (deps: { db: ReturnType<typeof openDatabase>; runs: SqliteRunStore }) => MessageIndexer;
 }
 
@@ -65,7 +68,7 @@ function setup(options: SetupOptions = {}) {
     defaultTemperature: 0.7,
     defaultDeleteMode: options.defaultDeleteMode ?? 'keep',
     systemPrompt: 'You are a test assistant.',
-    memory: { topK: 8, ...(options.memory ?? { defaultStrategy: 'last-n', recentWindow: 4 }) },
+    memory: { topK: 8, sessionGapMinutes: 30, sessionMaxTokens: 2000, summaryModel: null, summaryChunkTokens: 2000, summaryMaxTokens: 600, ...(options.memory ?? { defaultStrategy: 'last-n', recentWindow: 4 }) },
     embedding: null,
     limits: options.limits ?? NO_LIMITS,
     providers: { hosted: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },
@@ -84,7 +87,7 @@ function setup(options: SetupOptions = {}) {
     fakes.set(config.id, fake);
     return fake;
   });
-  const conversations = new SqliteConversationStore(db);
+  const conversations = new SqliteConversationStore(db, clock);
   const settings = new SqliteSettingsStore(db);
   const runs = new SqliteRunStore(db, clock);
   const events = new SqliteEventStore(db, clock);
@@ -104,6 +107,16 @@ function setup(options: SetupOptions = {}) {
       ? {
           strategies: createStrategies(modelsConfig.memory, {
             vector: { embedder: options.embedder, store: new SqliteEmbeddingStore(db), runs, tokenCounter: { count: (text: string) => text.length } },
+          }),
+        }
+      : {}),
+    ...(options.sessions
+      ? {
+          sessions: new SessionBuilder({
+            store: new SqliteSessionStore(db),
+            tokenCounter: { count: (text: string) => text.length },
+            config: options.sessions,
+            clock,
           }),
         }
       : {}),
@@ -808,4 +821,69 @@ test('!strategy S3 needs embeddings: a clear reply without them, a normal switch
   const withEmbeddings = setup({ embedder: topicEmbedder().embedder });
   assert.match(await withEmbeddings.orchestrator.handleMessage('c1', '!strategy'), /`vector` S3: the 8 older messages most similar in meaning to your question/);
   assert.match(await withEmbeddings.orchestrator.handleMessage('c1', '!strategy s3'), /from `last-n` \(S1\) to `vector` \(S3\)/);
+});
+
+// ---------- sessions (for S5) ----------
+
+function sessionRows(db: ReturnType<typeof openDatabase>) {
+  return db.prepare('SELECT first_message_id AS f, last_message_id AS l, close_reason AS reason FROM sessions ORDER BY id').all().map((row) => ({ ...row }));
+}
+
+test('sessions are built after every answer; a long pause starts a new one; !new closes the open one', async () => {
+  const { orchestrator, db, clockState } = setup({ sessions: { gapMinutes: 30, maxTokens: 2000 } });
+  await orchestrator.handleMessage('c1', 'first'); // messages 1-2
+  await orchestrator.handleMessage('c1', 'second'); // 3-4
+  assert.deepEqual(sessionRows(db), [{ f: 1, l: 4, reason: null }]);
+
+  clockState.now = new Date(clockState.now.getTime() + 45 * 60_000); // 45 minutes later
+  await orchestrator.handleMessage('c1', 'after a break'); // 5-6
+  assert.deepEqual(sessionRows(db), [{ f: 1, l: 4, reason: 'gap' }, { f: 5, l: 6, reason: null }]);
+
+  assert.match(
+    await orchestrator.handleMessage('c1', '!memory'),
+    /Sessions \(for S5, not sent yet\): 1 closed, 1 open \(2 message\(s\), about \d+ tokens\); a session ends after 30 min of silence, at about 2000 tokens, or with `!new`\./,
+  );
+
+  await orchestrator.handleMessage('c1', '!new');
+  assert.deepEqual(sessionRows(db).at(-1), { f: 5, l: 6, reason: 'new' });
+  await orchestrator.handleMessage('c1', 'fresh start'); // 7-8
+  // Only the sessions of the current conversation are counted, not the archived ones
+  assert.match(await orchestrator.handleMessage('c1', '!memory'), /Sessions \(for S5, not sent yet\): 0 closed, 1 open \(2 message\(s\)/);
+});
+
+test('regression: a failed answer before !new does not leave its message outside every session', async () => {
+  const { orchestrator, db, fake } = setup({ sessions: { gapMinutes: 30, maxTokens: 2000 } });
+  await orchestrator.handleMessage('c1', 'first'); // 1-2, grouped
+  fake('model-a').failWith = new ProviderError('down', 'model-a', null);
+  await orchestrator.handleMessage('c1', 'lost?'); // 3: stored, no answer, no build
+  await orchestrator.handleMessage('c1', '!new');
+  assert.deepEqual(sessionRows(db), [{ f: 1, l: 3, reason: 'new' }]);
+});
+
+test('!new in delete mode removes the sessions of the deleted messages', async () => {
+  const { orchestrator, db } = setup({ sessions: { gapMinutes: 30, maxTokens: 2000 }, defaultDeleteMode: 'delete' });
+  await orchestrator.handleMessage('c1', 'first');
+  assert.equal(sessionRows(db).length, 1);
+  await orchestrator.handleMessage('c1', '!new');
+  assert.deepEqual(sessionRows(db), []);
+});
+
+test('commands are not put into sessions, and a failing session builder never costs the user the reply', async () => {
+  const { orchestrator, db } = setup({ sessions: { gapMinutes: 30, maxTokens: 2000 } });
+  await orchestrator.handleMessage('c1', '!settings');
+  assert.deepEqual(sessionRows(db), []);
+
+  db.exec("CREATE TRIGGER break_sessions BEFORE INSERT ON sessions BEGIN SELECT RAISE(FAIL, 'disk full'); END;");
+  const errors: unknown[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  try {
+    assert.equal(await orchestrator.handleMessage('c1', 'hello'), 'reply from model-a');
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(errors.length, 1); // logged
+  db.exec('DROP TRIGGER break_sessions');
+  await orchestrator.handleMessage('c1', 'again'); // catch-up: the missed messages join now
+  assert.deepEqual(sessionRows(db), [{ f: 1, l: 4, reason: null }]);
 });

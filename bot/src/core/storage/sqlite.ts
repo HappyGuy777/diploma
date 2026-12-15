@@ -102,6 +102,62 @@ const MIGRATIONS: string[] = [
     DELETE FROM embeddings WHERE item_kind = 'message' AND item_id = OLD.id;
   END;
   `,
+  // 8: sessions (for S5): runs of consecutive messages of one conversation, closed after an inactivity
+  //    gap, at a size cap, or when the conversation is restarted with !new ("new"). Derived data:
+  //    the text is NOT copied, it is read from the messages first_message_id..last_message_id.
+  //    closed_at NULL = still open. Triggers: deleting a message deletes its session (it can be
+  //    rebuilt), and deleting a session deletes its vector (S5 later).
+  `
+  CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    first_message_id INTEGER NOT NULL,
+    last_message_id INTEGER NOT NULL,
+    message_count INTEGER NOT NULL,
+    est_tokens INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    closed_at TEXT,
+    close_reason TEXT CHECK (close_reason IN ('gap', 'size', 'new')),
+    CHECK ((closed_at IS NULL) = (close_reason IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS sessions_by_conversation ON sessions (conversation_id, last_message_id);
+  CREATE TRIGGER IF NOT EXISTS delete_message_sessions AFTER DELETE ON messages
+  BEGIN
+    DELETE FROM sessions
+    WHERE conversation_id = OLD.conversation_id AND OLD.id BETWEEN first_message_id AND last_message_id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS delete_session_embeddings AFTER DELETE ON sessions
+  BEGIN
+    DELETE FROM embeddings WHERE item_kind = 'session' AND item_id = OLD.id;
+  END;
+  `,
+  // 9: running summaries (S2 and the summary add-on). Every update is a NEW row (a version), so the
+  //    analysis can see how a summary changed over time (and whether facts got lost). A version covers
+  //    the messages of its conversation first_message_id..through_message_id. Derived data, written by
+  //    a model: deleting a covered message deletes the versions that contain its content.
+  //    Settings: summary_enabled (NULL = only with S2, 1 = also with other strategies, 0 = off),
+  //    summary_model_id (NULL = memory.summaryModel from models.json).
+  `
+  CREATE TABLE IF NOT EXISTS summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    first_message_id INTEGER NOT NULL,
+    through_message_id INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    est_tokens INTEGER NOT NULL,
+    model_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS summaries_by_conversation ON summaries (conversation_id, id);
+  CREATE TRIGGER IF NOT EXISTS delete_message_summaries AFTER DELETE ON messages
+  BEGIN
+    DELETE FROM summaries
+    WHERE conversation_id = OLD.conversation_id AND OLD.id BETWEEN first_message_id AND through_message_id;
+  END;
+  ALTER TABLE conversation_settings ADD COLUMN summary_enabled INTEGER;
+  ALTER TABLE conversation_settings ADD COLUMN summary_model_id TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

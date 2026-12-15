@@ -5,6 +5,8 @@ import type { ConversationStore } from '../conversation/store.js';
 import { createStrategies, DEFAULT_MEMORY_CONFIG, findStrategy, type MemoryConfig } from '../memory/registry.js';
 import type { MemoryStrategy } from '../memory/types.js';
 import type { MessageIndexer } from '../embeddings/indexer.js';
+import type { SessionBuilder } from '../sessions/builder.js';
+import type { Summarizer } from '../summaries/summarizer.js';
 import type { AvailableModel, ModelRegistry } from '../models/registry.js';
 import type { ConversationLimits } from '../usage/limits.js';
 import type { RunStore } from '../usage/runs.js';
@@ -25,6 +27,8 @@ export interface OrchestratorDeps {
   memory?: MemoryConfig; // default strategy and recency window (models.json); built-in defaults if missing
   strategies?: MemoryStrategy[]; // available strategies; createStrategies() if missing
   indexer?: MessageIndexer; // embeds new messages after each answer (background); missing = no embeddings
+  sessions?: SessionBuilder; // groups messages into sessions after each answer (for S5); missing = no sessions
+  summarizer?: Summarizer; // writes running summaries (S2, `!summary on`); missing = no summaries
   botVersion?: string; // shown by !start / !help (from bot/package.json)
   clock?: () => Date; // current date and time (daily limits), replaceable in tests
   timer?: () => number; // milliseconds for measuring latency, replaceable in tests
@@ -67,4 +71,20 @@ export function resolveStrategy(deps: OrchestratorDeps, conversationId: string):
   const strategy = chosen ?? fallback;
   if (!strategy) throw new Error('No memory strategy is configured');
   return strategy;
+}
+
+// Is the running summary sent in this chat? Always with S2; with other strategies only after
+// `!summary on`; never without a summarizer.
+export function summaryActive(deps: OrchestratorDeps, conversationId: string, strategy: MemoryStrategy): boolean {
+  if (!deps.summarizer) return false;
+  if (strategy.usesSummary) return true;
+  return deps.settings.get(conversationId).summaryEnabled === true;
+}
+
+// The model that writes this chat's summary: chosen with `!summary model` (if still available),
+// else models.json, else the default model
+export function summaryModelId(deps: OrchestratorDeps, conversationId: string): string | null {
+  const chosen = deps.settings.get(conversationId).summaryModelId;
+  if (chosen !== null && deps.models.get(chosen)) return chosen;
+  return memoryConfig(deps).summaryModel ?? deps.models.defaultId ?? null;
 }

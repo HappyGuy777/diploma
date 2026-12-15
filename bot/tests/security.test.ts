@@ -51,7 +51,7 @@ function setupWithRecordingProvider() {
   };
   const config: ModelsConfig = {
     defaultModel: 'm', defaultTemperature: 0.7, defaultDeleteMode: 'keep', systemPrompt: 'Real system prompt.',
-    memory: { defaultStrategy: 'last-n', recentWindow: 4, topK: 8 },
+    memory: { defaultStrategy: 'last-n', recentWindow: 4, topK: 8, sessionGapMinutes: 30, sessionMaxTokens: 2000, summaryModel: null, summaryChunkTokens: 2000, summaryMaxTokens: 600 },
     embedding: null,
     limits: { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 },
     providers: { local: { baseUrl: 'http://x', apiKeyEnv: null } },
@@ -146,7 +146,7 @@ test('!memory -a with S3: stored text in the ranking and an embedding error mess
   const conversations = new SqliteConversationStore(db);
   const config: ModelsConfig = {
     defaultModel: 'm', defaultTemperature: 0.7, defaultDeleteMode: 'keep', systemPrompt: 'Real system prompt.',
-    memory: { defaultStrategy: 'vector', recentWindow: 1, topK: 8 },
+    memory: { defaultStrategy: 'vector', recentWindow: 1, topK: 8, sessionGapMinutes: 30, sessionMaxTokens: 2000, summaryModel: null, summaryChunkTokens: 2000, summaryMaxTokens: 600 },
     embedding: null,
     limits: { tokensPerDay: null, usdPerDay: null, warnAtFraction: 0.8 },
     providers: { p: { baseUrl: 'https://example.test/v1', apiKeyEnv: 'KEY' } },

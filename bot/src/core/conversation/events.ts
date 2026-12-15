@@ -4,7 +4,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 // The most important one is the model switch: the analysis scripts use it to compare
 // answers before and after a switch. `messageCount` is how many messages the conversation
 // had at that moment, so the switch point can be located in the history.
-export type ConversationEventType = 'model_switch' | 'temperature_change' | 'conversation_reset' | 'strategy_change';
+export type ConversationEventType = 'model_switch' | 'temperature_change' | 'conversation_reset' | 'strategy_change' | 'summary_change';
 
 export interface NewConversationEvent {
   conversationId: string;

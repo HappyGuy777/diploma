@@ -97,13 +97,21 @@ test('defaultDeleteMode is optional ("keep") and must be keep or delete', () => 
   assert.throws(() => parseModelsConfig({ ...validConfig(), defaultDeleteMode: 'archive' }), /defaultDeleteMode/);
 });
 
-test('the memory block is optional, and defaultStrategy, recentWindow and topK are checked', () => {
-  assert.deepEqual(parseModelsConfig(validConfig()).memory, { defaultStrategy: 'last-n', recentWindow: 4, topK: 8 });
-  assert.deepEqual(parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'none', recentWindow: 2, topK: 3 } }).memory, {
-    defaultStrategy: 'none',
-    recentWindow: 2,
-    topK: 3,
+test('the memory block is optional, and defaultStrategy, recentWindow, topK and the session values are checked', () => {
+  assert.deepEqual(parseModelsConfig(validConfig()).memory, {
+    defaultStrategy: 'last-n', recentWindow: 4, topK: 8, sessionGapMinutes: 30, sessionMaxTokens: 2000,
+    summaryModel: null, summaryChunkTokens: 2000, summaryMaxTokens: 600,
   });
+  assert.deepEqual(
+    parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'none', recentWindow: 2, topK: 3, sessionGapMinutes: 5, sessionMaxTokens: 500 } }).memory,
+    { defaultStrategy: 'none', recentWindow: 2, topK: 3, sessionGapMinutes: 5, sessionMaxTokens: 500, summaryModel: null, summaryChunkTokens: 2000, summaryMaxTokens: 600 },
+  );
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { sessionGapMinutes: 0 } }), /sessionGapMinutes/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { sessionGapMinutes: 1.5 } }), /sessionGapMinutes/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { sessionGapMinutes: 1441 } }), /one day/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { sessionMaxTokens: 99 } }), /sessionMaxTokens/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { sessionMaxTokens: 100_001 } }), /from 100 to 100000/);
+  assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { sessionMaxTokens: 500.5 } }), /sessionMaxTokens/);
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { defaultStrategy: 'egm' } }), /defaultStrategy/); // not built yet
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { topK: 0 } }), /topK/);
   assert.throws(() => parseModelsConfig({ ...validConfig(), memory: { topK: 2.5 } }), /topK/);

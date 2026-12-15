@@ -74,7 +74,7 @@ export class SqliteConversationStore implements ConversationStore {
   }
 
   addMessage(msg: NewMessage): Message {
-    const createdAt = new Date().toISOString();
+    const createdAt = this.clock().toISOString(); // the same clock as archive(): replaceable in tests
     const result = this.insert.run(
       msg.conversationId,
       msg.role,

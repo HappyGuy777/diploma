@@ -28,13 +28,13 @@ const exampleRun: NewRun = {
 
 test('settings default to null and keep untouched fields on update', () => {
   const settings = new SqliteSettingsStore(openDatabase(':memory:'));
-  assert.deepEqual(settings.get('c1'), { modelId: null, temperature: null, deleteMode: null, strategyId: null });
+  assert.deepEqual(settings.get('c1'), { modelId: null, temperature: null, deleteMode: null, strategyId: null, summaryEnabled: null, summaryModelId: null });
 
   settings.update('c1', { temperature: 0.2 });
   settings.update('c1', { modelId: 'model-b' });
   settings.update('c1', { deleteMode: 'delete' });
-  assert.deepEqual(settings.get('c1'), { modelId: 'model-b', temperature: 0.2, deleteMode: 'delete', strategyId: null });
-  assert.deepEqual(settings.get('other'), { modelId: null, temperature: null, deleteMode: null, strategyId: null });
+  assert.deepEqual(settings.get('c1'), { modelId: 'model-b', temperature: 0.2, deleteMode: 'delete', strategyId: null, summaryEnabled: null, summaryModelId: null });
+  assert.deepEqual(settings.get('other'), { modelId: null, temperature: null, deleteMode: null, strategyId: null, summaryEnabled: null, summaryModelId: null });
 });
 
 test('run summary adds up tokens and cost and counts errors separately', () => {
@@ -86,7 +86,7 @@ test('an old database file (messages only) is upgraded without losing data', () 
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number };
     assert.equal(version.user_version, SCHEMA_VERSION);
     assert.equal(new SqliteConversationStore(db).getMessages('c1')[0]?.content, 'kept');
-    assert.deepEqual(new SqliteSettingsStore(db).get('c1'), { modelId: null, temperature: null, deleteMode: null, strategyId: null });
+    assert.deepEqual(new SqliteSettingsStore(db).get('c1'), { modelId: null, temperature: null, deleteMode: null, strategyId: null, summaryEnabled: null, summaryModelId: null });
     db.close();
 
     // Opening again must not re-run migrations or fail
@@ -198,7 +198,7 @@ test('a version-4 database is upgraded: old messages keep working with an unknow
     store.addMessage({ conversationId: 'c1', role: 'user', content: 'new', author: { ref: 'mattermost:u1', name: 'ashot' } });
     assert.deepEqual(store.getMessages('c1')[1]?.author, { ref: 'mattermost:u1', name: 'ashot' });
     // Migration 6: the old settings are kept, the strategy is "default" (null) until the chat chooses one
-    assert.deepEqual(new SqliteSettingsStore(db).get('c1'), { modelId: 'model-b', temperature: null, deleteMode: null, strategyId: null });
+    assert.deepEqual(new SqliteSettingsStore(db).get('c1'), { modelId: 'model-b', temperature: null, deleteMode: null, strategyId: null, summaryEnabled: null, summaryModelId: null });
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

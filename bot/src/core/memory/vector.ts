@@ -3,7 +3,7 @@ import type { Message } from '../conversation/types.js';
 import type { EmbeddingStore } from '../embeddings/store.js';
 import { cosineSimilarity, EmbeddingError, type Embedder } from '../embeddings/types.js';
 import type { RunStore } from '../usage/runs.js';
-import { messageItem, type MemoryItem, type MemoryStrategy, type Ranking, type SelectInput } from './types.js';
+import { messageItem, type MemoryStrategy, type MessageItem, type Ranking, type SelectInput } from './types.js';
 
 export interface VectorStrategyDeps {
   embedder: Embedder;
@@ -43,7 +43,7 @@ export class VectorStrategy implements MemoryStrategy {
     this.timer = deps.timer ?? (() => performance.now());
   }
 
-  async select(input: SelectInput): Promise<MemoryItem[]> {
+  async select(input: SelectInput): Promise<MessageItem[]> {
     return (await this.rank(input)).selected;
   }
 

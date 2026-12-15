@@ -111,6 +111,8 @@ test('the running bot answers DMs through the provider and ignores what it shoul
     defaultTemperature: 0.5,
     systemPrompt: 'Test system prompt.',
     limits: { tokensPerDayPerConversation: null, usdPerDayPerConversation: null, warnAtFraction: 0.8 },
+    // A summary call (chunk + 2 x summary + instructions) must fit into the 4000-token fake models
+    memory: { summaryChunkTokens: 1000 },
     providers: { fake: { baseUrl: provider.url, apiKeyEnv: 'FAKE_API_KEY' } },
     models: [
       { id: 'fake-a', provider: 'fake', model: 'vendor/a', contextTokens: 4000, maxOutputTokens: 500, inputPricePerMTok: 0, outputPricePerMTok: 0 },

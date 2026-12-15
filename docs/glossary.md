@@ -9,7 +9,7 @@ Grouped by topic; within a group, roughly from basic to advanced.
 |---|---|
 | **LLM (large language model)** | A model that takes text in and generates text out (GPT-like models, Claude, Llama, ...). Here also called "chat model". |
 | **Token** | The unit a model reads and pays for. Roughly a word piece: about 4 English characters, often fewer characters for Armenian (to be measured). |
-| **Context window** | The maximum number of tokens a model can read in one request (input + output). Different models have different windows. |
+| **Context window** | The maximum number of tokens a model can read in one request (input + output). Different models have different windows. Armenian term (confirmed by the student 2026-12-15): «համատեքստի պատուհան»; «context» = «համատեքստ». In the thesis the English term is given in brackets at its first mention only. |
 | **Prompt** | Everything sent to the model in one request: system prompt + selected memory + recent messages + the new question. |
 | **System prompt** | Fixed instructions placed at the start of every prompt ("You are a helpful assistant ..."). |
 | **Temperature** | A setting that controls randomness. `0` = most deterministic; used in experiments for reproducibility. |
@@ -59,7 +59,10 @@ Grouped by topic; within a group, roughly from basic to advanced.
 | **Recency window** | The last few messages, always included by every strategy so the model keeps the immediate flow. |
 | **Memory preview (`!memory`)** | A read-only view of what the memory strategy would send to the model with the next message, with token counts and what no longer fits. Armenian term (proposed, student to confirm): «հիշողության նախադիտում». |
 | **Last-N (S1)** | Baseline strategy: the newest messages that fit into the budget. Older ones are dropped. |
-| **Rolling summary (S2)** | Old messages are compressed into a short summary written by a model; summary + recent messages are sent. |
+| **Rolling summary (S2)** | Old messages are compressed into a short summary written by a model; summary + recent messages are sent. Rolling: each new version is written from the previous version + the next older messages (v1.7.0). Armenian (thesis outline): «Ավտոմատ ամփոփում». |
+| **Summary version** | One stored state of a conversation's rolling summary, with the message range it covers and the model that wrote it; all versions are kept to study fact loss (drift). |
+| **Summary add-on** | The running summary sent together with another strategy (`!summary on`, e.g. S3 + summary); runs are named `vector+summary`. |
+| **Drift (summary)** | Facts lost or distorted when a summary is rewritten again and again; an error carries into all later versions. |
 | **Pinned facts** | Facts the user marks explicitly (`!memory pin ...`). Always included. |
 | **Embedding** | A list of numbers (vector) that represents the meaning of a text. Similar meanings give nearby vectors. |
 | **Embedding model** | The model that produces embeddings. Kept **fixed** in all experiments; changing it requires re-embedding everything. |
@@ -68,7 +71,7 @@ Grouped by topic; within a group, roughly from basic to advanced.
 | **Top-k** | The k most similar items returned by a search. |
 | **Vector retrieval / semantic search (S3)** | Strategy: embed the question, find the most similar stored items, add them to the prompt. |
 | **RAG (retrieval-augmented generation)** | General name for "search first, then generate". In this project retrieval is over **the conversation itself**, not over external files (file RAG is future work). |
-| **Session (episode)** | A group of consecutive messages that belong together in time. A session ends after an **inactivity gap** or when it reaches a **size cap**. |
+| **Session (episode)** | A group of consecutive messages that belong together in time. A session ends after an **inactivity gap** or when it reaches a **size cap** (here also with `!new`). Built since v1.6.0 (30 min, 2000 tokens). |
 | **Inactivity gap** | Minutes of silence after which the current session is closed (value is an experiment parameter). |
 | **Session node** | A session stored as raw text + embedding (+ optional short summary), as a node in the graph. |
 | **Event** | A meaningful unit extracted from messages: a fact, decision, topic or open question. Stored as a short text + type + time + embedding. |
