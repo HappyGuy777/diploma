@@ -1,0 +1,115 @@
+{
+  "defaultModel": "groq-gpt-oss-20b",
+  "defaultTemperature": 0.7,
+  "defaultDeleteMode": "keep",
+  "memory": {
+    "defaultStrategy": "last-n",
+    "recentWindow": 4,
+    "topK": 8,
+    "sessionGapMinutes": 30,
+    "sessionMaxTokens": 2000,
+    "summaryModel": "groq-gpt-oss-20b",
+    "summaryChunkTokens": 2000,
+    "summaryMaxTokens": 600,
+    "hybridRrfK": 2,
+    "hybridMaxHits": 20,
+    "hybridNeighbours": 2,
+    "hybridBotWeight": 0.5
+  },
+  "embedding": {
+    "enabled": true,
+    "baseUrl": "http://localhost:11434",
+    "model": "bge-m3",
+    "contextTokens": 8192,
+    "timeoutMs": 30000
+  },
+  "systemPrompt": "You are a helpful assistant in a team chat. Answer clearly and concisely. Reply in the language of the user's latest message. If you are not sure about something said earlier in the conversation, say so instead of guessing.",
+  "limits": {
+    "tokensPerDayPerConversation": 200000,
+    "usdPerDayPerConversation": 1.0,
+    "warnAtFraction": 0.8
+  },
+  "providers": {
+    "groq": {
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "apiKeyEnv": "GROQ_API_KEY"
+    },
+    "openrouter": {
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY"
+    },
+    "gemini": {
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "apiKeyEnv": "GEMINI_API_KEY"
+    },
+    "ollama": {
+      "baseUrl": "http://localhost:11434/v1",
+      "apiKeyEnv": null,
+      "timeoutMs": 180000
+    }
+  },
+  "models": [
+    {
+      "id": "groq-gpt-oss-20b",
+      "provider": "groq",
+      "model": "openai/gpt-oss-20b",
+      "contextTokens": 6000,
+      "maxOutputTokens": 2048,
+      "inputPricePerMTok": 0,
+      "outputPricePerMTok": 0,
+      "requestsPerDay": 1000,
+      "tokensPerDay": 200000,
+      "notes": "Groq free plan (checked 2026-10-17): 30 requests/min, 1000/day, 8000 tokens/min. Reasoning model. Reasoning model: reply limit 2048 so hidden reasoning does not use up the whole reply."
+    },
+    {
+      "id": "groq-qwen3.8-27b",
+      "provider": "groq",
+      "model": "qwen/qwen3.8-27b",
+      "contextTokens": 6000,
+      "maxOutputTokens": 1024,
+      "inputPricePerMTok": 0,
+      "outputPricePerMTok": 0,
+      "requestsPerDay": 1000,
+      "tokensPerDay": 200000,
+      "notes": "Same Groq key and limits. Different model family (Qwen) for switching experiments."
+    },
+    {
+      "id": "openrouter-gemma-4-31b",
+      "provider": "openrouter",
+      "model": "google/gemma-4-31b-it:free",
+      "contextTokens": 8000,
+      "maxOutputTokens": 1024,
+      "inputPricePerMTok": 0,
+      "outputPricePerMTok": 0,
+      "requestsPerDay": 50,
+      "tokensPerDay": null,
+      "notes": "OpenRouter free variant (checked 2026-10-17): 20 requests/min, 50/day (1000/day after buying 10 credits). Free providers may log prompts."
+    },
+    {
+      "id": "gemini-flash",
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "contextTokens": 8000,
+      "maxOutputTokens": 1024,
+      "inputPricePerMTok": 0,
+      "outputPricePerMTok": 0,
+      "enabled": false,
+      "requestsPerDay": null,
+      "tokensPerDay": null,
+      "notes": "Disabled until checked: confirm the free-tier model name and limits in Google AI Studio. Free-tier prompts may be used to improve Google products (outside EEA/UK/CH)."
+    },
+    {
+      "id": "ollama-local",
+      "provider": "ollama",
+      "model": "llama3.2",
+      "contextTokens": 4000,
+      "maxOutputTokens": 512,
+      "inputPricePerMTok": 0,
+      "outputPricePerMTok": 0,
+      "enabled": false,
+      "requestsPerDay": null,
+      "tokensPerDay": null,
+      "notes": "Example for the local model (M2). Enable after installing Ollama and pulling a model; change the model name to the one you pulled."
+    }
+  ]
+}
